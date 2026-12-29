@@ -84,7 +84,7 @@ export function PictureQuote({
         <span className="reply-quote-text">{name}</span>
         {regions ? <span className="reply-quote-regions">{regions}</span> : null}
       </button>
-      {open && kind === "image" && quote.src === "path" ? (
+      {open && kind === "image" && quote.src !== "name" ? (
         <SentPreviewOpen
           path={quote.ref}
           marked={quote.regions?.marked}

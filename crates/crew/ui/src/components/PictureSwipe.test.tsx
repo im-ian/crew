@@ -136,7 +136,7 @@ describe("picture paging", () => {
       at("pointerup", 110, 60);
     });
     expect(document.querySelectorAll(".img-region button")).toHaveLength(1);
-    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    act(() => document.querySelector<HTMLButtonElement>(".is-region")?.click());
     await press("ArrowRight");
     expect(count()).toBe("1 / 3");
     const ask = document.querySelector("[role='alertdialog']");

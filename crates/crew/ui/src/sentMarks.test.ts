@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { translate } from "./i18n";
 import { regionNote } from "./pictureRegions";
-import { nextRegionNumber, originalFor, sentBoxes, sentWhen, type PictureQuote } from "./sentMarks";
+import { nextRegionNumber, originalFor, pictureRef, sentBoxes, sentWhen, type PictureQuote } from "./sentMarks";
 
 const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
   translate("ko", key, vars);
 
-function quote(path: string, note: string, ts = 1_700_000_000_000): PictureQuote {
-  return { path, ts, note };
+function quote(path: string, note: string, ts = 1_700_000_000_000, id = `q${ts}`): PictureQuote {
+  return { id, path, ts, note };
 }
 
 describe("sent marks", () => {
@@ -36,6 +36,24 @@ describe("sent marks", () => {
     expect(boxes.find((box) => box.n === 2)?.text).toBe("둘째");
     expect(nextRegionNumber(boxes, [])).toBe(3);
     expect(nextRegionNumber(boxes, [{ x: 0, y: 0, w: 4, h: 4, n: 9 }])).toBe(10);
+  });
+
+  it("keeps two area 1s apart by the message, including a web address", () => {
+    const note = (text: string) => regionNote(40, 20, [{ x: 1, y: 1, w: 4, h: 4, n: 1, text }], "/m.png");
+    const url = "https://cdn.example/a.png";
+    const boxes = sentBoxes(url, [
+      { id: "m1", path: url, ts: 1, note: note("첫째") },
+      { id: "m2", path: url, ts: 2, note: note("둘째") },
+    ]);
+    expect(boxes.map((box) => [box.id, box.at, box.n, box.text])).toEqual([
+      ["m1", 0, 1, "첫째"],
+      ["m2", 0, 1, "둘째"],
+    ]);
+    expect(pictureRef({ src: url })).toBe(url);
+    expect(pictureRef({ path: "/tmp/a.png", src: url })).toBe("/tmp/a.png");
+    expect(pictureRef({ src: "asset://localhost/tmp/a.png" })).toBe("");
+    const marked = regionNote(10, 10, [{ x: 0, y: 0, w: 4, h: 4, text: "a" }], "/tmp/marked.png");
+    expect(originalFor("/tmp/marked.png", [{ id: "m1", path: url, ts: 1, note: marked }], () => true)).toBe(url);
   });
 
   it("opens the original of a marked copy, and leaves the original alone", () => {

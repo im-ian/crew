@@ -3,6 +3,7 @@ import { ChevronDown } from "../icons";
 import { useT } from "../LocaleContext";
 import { pictureKey, type RegionGroup } from "../regionNotes";
 import { knownFileSrc } from "../transport";
+import type { SentMark } from "../sentMarks";
 import { MediaPreview } from "./MediaPreview";
 
 /** Counts for attached pictures that were only marked, keyed by `pictureKey`. */
@@ -27,12 +28,14 @@ export function SentPreviewOpen({
   marked?: string;
   name: string;
   agent?: string | null;
-  focus?: number | null;
+  focus?: SentMark | null;
   onClose: () => void;
 }) {
   const [copy, setCopy] = useState(false);
-  const markedSrc = marked ? knownFileSrc(marked) : "";
-  const originalSrc = path ? knownFileSrc(path) : "";
+  // A web address is already something the page can load. A file is not.
+  const address = (ref: string) => (/^https?:\/\//i.test(ref) ? ref : knownFileSrc(ref));
+  const markedSrc = marked ? address(marked) : "";
+  const originalSrc = path ? address(path) : "";
   const useCopy = copy || !originalSrc;
   const src = useCopy ? markedSrc : originalSrc;
   if (!src) return null;
@@ -65,14 +68,17 @@ export function RegionNotes({
   groups,
   beforeComment,
   agent,
+  messageId,
 }: {
   groups: RegionGroup[];
   beforeComment?: boolean;
   agent?: string | null;
+  /** The row these notes were sent in, so opening one does not show another row's box. */
+  messageId?: string;
 }) {
   const t = useT();
   const [open, setOpen] = useState<boolean[]>([]);
-  const [focus, setFocus] = useState<{ group: RegionGroup; n: number } | null>(null);
+  const [focus, setFocus] = useState<{ group: RegionGroup; at: number } | null>(null);
   const several = groups.length > 1;
   return (
     <div className={"region-notes" + (beforeComment ? " has-after" : "")}>
@@ -91,7 +97,7 @@ export function RegionNotes({
                     <button
                       type="button"
                       className="region-row"
-                      onClick={() => setFocus({ group, n: box.n })}
+                      onClick={() => setFocus({ group, at: group.boxes.indexOf(box) })}
                     >
                       <span className={"region-n" + (text ? "" : " is-empty")}>{box.n}</span>
                       <span className={"region-note-text" + (text ? "" : " is-none")}>
@@ -130,7 +136,7 @@ export function RegionNotes({
           marked={focus.group.marked}
           name=""
           agent={agent}
-          focus={focus.n}
+          focus={messageId ? { id: messageId, at: focus.at } : undefined}
           onClose={() => setFocus(null)}
         />
       ) : null}
@@ -158,7 +164,7 @@ export function RegionMark({
     (literal ? badges.get(pictureKey(literal)) : undefined);
   if (!count) return null;
   const label = t("thread.pictureRegions", { n: count });
-  const src = path ? knownFileSrc(path) : "";
+  const src = path ? (/^https?:\/\//i.test(path) ? path : knownFileSrc(path)) : "";
   return (
     <span className={"region-count is-" + place}>
       {agent && src ? (

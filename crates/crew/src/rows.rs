@@ -119,6 +119,7 @@ pub fn picture_quotes_of(rows: &[ChatMessage]) -> Vec<PictureQuote> {
         }
         for quote in quoted_pictures(&row.text) {
             out.push(PictureQuote {
+                id: row.id.clone(),
                 path: quote.path,
                 ts: row.ts,
                 note: quote.note,
@@ -744,6 +745,7 @@ mod tests {
         let rows = [waiting, peer.clone(), kept, assistant];
         let quotes = picture_quotes_of(&rows);
         assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].id, "kept");
         assert_eq!(quotes[0].path, "/tmp/a.png");
         assert_eq!(quotes[0].ts, 12);
         assert!(quotes[0].note.contains("1: x=1"));
@@ -755,12 +757,14 @@ mod tests {
         assert!(picture_quotes_of(&[]).is_empty());
         assert!(picture_quotes_of(&[peer]).is_empty());
         // Two sends can reuse a number. Both stay; nothing is folded together.
-        let again = msg(Role::User, "user", &quote("/tmp/a.png", note, "또"));
-        let both = picture_quotes_of(&[
-            msg(Role::User, "user", &sent),
-            again,
-        ]);
+        let mut first = msg(Role::User, "user", &sent);
+        first.id = "one".into();
+        let mut again = msg(Role::User, "user", &quote("/tmp/a.png", note, "또"));
+        again.id = "two".into();
+        let both = picture_quotes_of(&[first, again]);
         assert_eq!(both.len(), 2);
+        assert_eq!(both[0].id, "one");
+        assert_eq!(both[1].id, "two");
         assert!(both.iter().all(|q| q.note.contains("1: x=1")));
     }
 }

@@ -55,7 +55,17 @@ import { isWeb } from "../web";
 import { fileSrc } from "../transport";
 import { retryCopy, useShownMedia } from "../hiddenMedia";
 import { useLocale, useT } from "../LocaleContext";
-import { nextRegionNumber, originalFor, sentBoxes, sentWhen, withDraftNumbers, type PictureQuote } from "../sentMarks";
+import {
+  nextRegionNumber,
+  originalFor,
+  pictureRef,
+  sameSentMark,
+  sentBoxes,
+  sentWhen,
+  withDraftNumbers,
+  type PictureQuote,
+  type SentMark,
+} from "../sentMarks";
 import { fileAttrs } from "../fileMenu";
 import { setFileLock, useLocked } from "../fileLocks";
 import { isCrewUpload } from "../uploadGone";
@@ -68,6 +78,8 @@ import {
   Copy,
   Download,
   Ellipsis,
+  Eye,
+  EyeOff,
   ExternalLink,
   RotateCcw,
   RotateCw,
@@ -91,8 +103,8 @@ export type Shot = {
 export type SentPreview = {
   agent?: string | null;
   quotes?: PictureQuote[] | null;
-  /** Open with this area's note showing. */
-  focus?: number | null;
+  /** Open this message's box, not whichever box shares its number. */
+  focus?: SentMark | null;
 };
 
 type AreaMode = "off" | "view" | "draw" | "hidden";
@@ -126,6 +138,11 @@ function escapeGoesAbove(target: EventTarget | null): boolean {
   if (document.querySelector(".confirm-over, .composer .plus-menu")) return true;
   const bar = target instanceof Element ? target.closest(".composer") : null;
   return !!bar?.querySelector(".mention-menu");
+}
+
+/** A web address is already a src. A file goes through the desktop bridge. */
+function shownSrc(path: string): string {
+  return /^https?:\/\//i.test(path) ? path : fileSrc(path);
 }
 
 function regionStyle(box: { x: number; y: number; w: number; h: number }, natural: { w: number; h: number }): {
@@ -301,7 +318,7 @@ export function MediaPreview({
   const swept = useRef({ n: 0, until: 0 });
   const pendingRef = useRef<-1 | 1 | null>(null);
   const editRef = useRef<{ index: number; fresh: boolean } | null>(null);
-  const sentOpenRef = useRef<number | null>(null);
+  const sentOpenRef = useRef<SentMark | null>(null);
   const closeNoteRef = useRef<(drop: boolean) => void>(() => {});
   const cellRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -328,8 +345,8 @@ export function MediaPreview({
   const [mode, setMode] = useState<AreaMode>("off");
   const [quotes, setQuotes] = useState<PictureQuote[] | null>(sent?.quotes ?? null);
   const [originalFailed, setOriginalFailed] = useState(false);
-  const [sentOpen, setSentOpen] = useState<number | null>(null);
-  const [hoverSent, setHoverSent] = useState<number | null>(null);
+  const [sentOpen, setSentOpen] = useState<SentMark | null>(null);
+  const [hoverSent, setHoverSent] = useState<SentMark | null>(null);
   const [spin, setSpin] = useState<{ src: string; quarters: number } | null>(null);
   const asked = shots[index] ?? shots[0];
   // A picture or video under a hidden folder is shown from the Mac's copy.
@@ -617,9 +634,11 @@ export function MediaPreview({
     };
   }, [sent?.agent, sent?.quotes]);
   // A marked copy opens the original when that file is still there, so the
-  // boxes are not drawn a second time on top of the copy.
+  // boxes are not drawn a second time on top of the copy. A web picture is
+  // the address it was opened from, which is what the quote stored.
+  const looking = pictureRef(shot);
   const openedPath =
-    shot?.path && quotes && !originalFailed ? (originalFor(shot.path, quotes, () => true) ?? shot.path) : shot?.path;
+    looking && quotes && !originalFailed ? (originalFor(looking, quotes, () => true) ?? looking) : looking;
   const sentList = useMemo(
     () => (openedPath && quotes ? sentBoxes(openedPath, quotes) : []),
     [openedPath, quotes],
@@ -632,8 +651,8 @@ export function MediaPreview({
   }, [shot?.src, quotes, sentList.length, mobile]);
   useLayoutEffect(() => {
     const want = focusLeft.current;
-    if (want == null || !shot?.path || quotes === null) return;
-    if (sentList.some((box) => box.n === want)) setSentOpen(want);
+    if (want == null || !pictureRef(shot) || quotes === null) return;
+    if (sentList.some((box) => sameSentMark(box, want))) setSentOpen(want);
     focusLeft.current = null;
   }, [shot?.path, shot?.src, quotes, sentList]);
   // The chat bar reads these when the note is sent, and draws them onto a copy.
@@ -666,8 +685,8 @@ export function MediaPreview({
   }, [reply, shot?.kind, shot?.src, regions, natural]);
   // A new note hides a sent one. Hover is the desktop only, and only while
   // nothing is being written.
-  const openN = edit ? null : sentOpen != null ? sentOpen : !mobile ? hoverSent : null;
-  const shownAt = openN == null ? -1 : sentList.findIndex((box) => box.n === openN);
+  const openMark = edit ? null : sentOpen != null ? sentOpen : !mobile ? hoverSent : null;
+  const shownAt = openMark == null ? -1 : sentList.findIndex((box) => sameSentMark(box, openMark));
   const shownSent = shownAt >= 0 ? sentList[shownAt] : null;
   // The note sits beside the box, in screen space, so a turn or a zoom moves
   // the box and leaves the note the size it is. A phone pins it to the screen
@@ -769,6 +788,16 @@ export function MediaPreview({
   const showDrafts = pictureReady && mode !== "hidden" && (overlayOn || sentList.length === 0);
   const hidesSent = mode === "hidden" || (!mobile && mode === "off" && sentList.length > 0);
   const areaCount = sentList.length + regions.length;
+  // The name says the state. aria-pressed is only "drawing", so "보는 중" is
+  // not also announced as pressed.
+  const regionLabel =
+    mode === "draw"
+      ? t("image.regionMarking")
+      : hidesSent
+        ? t("image.regionHidden", { n: areaCount })
+        : mode === "view"
+          ? t("image.regionViewing", { n: areaCount })
+          : t("image.select");
   // A drag while Select is on draws a box in the picture's own pixels. Space
   // still pans, and a press on a number does not start a box. A press that
   // starts on a box draws too, once it moves far enough to be one.
@@ -827,13 +856,13 @@ export function MediaPreview({
     setSentOpen(null);
     setHoverSent(null);
   };
-  const holdHover = (n: number | null) => {
+  const holdHover = (mark: SentMark | null) => {
     window.clearTimeout(hoverTimer.current);
-    if (n == null) {
+    if (mark == null) {
       hoverTimer.current = window.setTimeout(() => setHoverSent(null), 160);
       return;
     }
-    if (!edit) setHoverSent(n);
+    if (!edit) setHoverSent(mark);
   };
   const keepMode = (next: AreaMode) => {
     if (shot.src) pickedMode.current = shot.src;
@@ -871,7 +900,7 @@ export function MediaPreview({
     });
   };
   // A press on a sent box shows its note. A drag, while drawing, starts a new one.
-  const onSentDown = (e: ReactPointerEvent<HTMLSpanElement>, n: number) => {
+  const onSentDown = (e: ReactPointerEvent<HTMLSpanElement>, mark: SentMark) => {
     if ((e.target as HTMLElement).closest("button")) {
       e.stopPropagation();
       return;
@@ -885,7 +914,7 @@ export function MediaPreview({
         addBox(box);
         return;
       }
-      if (how === "tap") setSentOpen(n);
+      if (how === "tap") setSentOpen(mark);
     });
   };
   // Zoom owns the drag. Draw owns a swipe, and the arrows still change pictures.
@@ -1044,16 +1073,8 @@ export function MediaPreview({
                   (hidesSent ? " is-hide" : "")
                 }
                 aria-pressed={mode === "draw"}
-                aria-label={t("image.select")}
-                title={
-                  mode === "draw"
-                    ? t("image.regionMarking")
-                    : hidesSent
-                      ? t("image.regionHidden", { n: areaCount })
-                      : mode === "view"
-                        ? t("image.regionViewing", { n: areaCount })
-                        : t("image.select")
-                }
+                aria-label={regionLabel}
+                title={regionLabel}
                 disabled={marksPending}
                 onClick={() => {
                   if (marksPending) return;
@@ -1138,7 +1159,7 @@ export function MediaPreview({
                   setMore(false);
                 }}
               >
-                <SquareDashed size={16} />
+                {mode === "hidden" ? <Eye size={16} /> : <EyeOff size={16} />}
                 {t(mode === "hidden" ? "image.regionShow" : "image.regionHide")}
               </button>
             ) : null}
@@ -1220,7 +1241,7 @@ export function MediaPreview({
             <img
               ref={imgRef}
               {...fileAttrs(shot.path ? { path: shot.path } : null)}
-              src={openedPath && openedPath !== shot.path ? fileSrc(openedPath) : shot.src}
+              src={openedPath && openedPath !== shot.path ? shownSrc(openedPath) : shot.src}
               alt={shot.alt}
               draggable={false}
               onError={() => {
@@ -1259,7 +1280,7 @@ export function MediaPreview({
                     i,
                     n: box.n,
                     area: box.w * box.h,
-                    key: `s-${box.ts}-${box.n}-${i}`,
+                    key: `s-${box.id}-${box.at}`,
                   })),
                   ...(showDrafts ? regions : []).map((box, i) => ({
                     kind: "draft" as const,
@@ -1280,15 +1301,15 @@ export function MediaPreview({
                         }}
                         className={"img-region is-sent" + (shownAt === item.i && !edit ? " is-now" : "")}
                         style={{ ...regionStyle(item.box, natural), zIndex: rank + 1 }}
-                        onPointerDown={(e) => onSentDown(e, item.n)}
+                        onPointerDown={(e) => onSentDown(e, { id: item.box.id, at: item.box.at })}
                         onClick={() => {
                           // A drag's click arrives after pointerup. Draw already
                           // opened the new box, so this must not open the sent one.
                           if (drawing || swiped.current) return;
-                          setSentOpen(item.n);
+                          setSentOpen({ id: item.box.id, at: item.box.at });
                         }}
                         onMouseEnter={() => {
-                          if (!mobile) holdHover(item.n);
+                          if (!mobile) holdHover({ id: item.box.id, at: item.box.at });
                         }}
                         onMouseLeave={() => {
                           if (!mobile) holdHover(null);
@@ -1300,7 +1321,7 @@ export function MediaPreview({
                           aria-label={t("image.regionRead", { n: String(item.n) })}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setSentOpen(item.n);
+                            setSentOpen({ id: item.box.id, at: item.box.at });
                           }}
                         >
                           {item.n}

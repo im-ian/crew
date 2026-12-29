@@ -6798,9 +6798,21 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 }
 /* The box whose note is open. A light fill, so it reads among the others. */
 .img-region.is-now { background: rgba(59, 130, 246, 0.12); }
-/* A box already sent. White, so a new blue one reads apart from it. */
-.img-region.is-sent { border-color: #fff; }
-.img-region.is-sent .img-region-n { background: #fff; color: #1a1a1a; }
+/* A box already sent. White, with a dark line outside so it shows on a light picture. */
+.img-region.is-sent {
+  border-color: #fff;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.6), 0 1px 6px rgba(0, 0, 0, 0.3);
+}
+.img-region.is-sent .img-region-n {
+  background: #fff;
+  color: #1a1a1a;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.62);
+}
+/* The sent box being read. A pale fill and a blue ring, not the blue of a new note. */
+.img-region.is-sent.is-now {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.6), 0 0 0 5px rgba(59, 130, 246, 0.6);
+}
 /* The rubber band follows the drag. It is not a box to press yet. */
 .img-region.is-draft { pointer-events: none; }
 .img-region-n {
@@ -6888,7 +6900,11 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 .img-region-acts button.is-done:focus-visible { background: #3b82f6; }
 /* A phone pins the note to the screen width. 16px keeps iOS from zooming the page. */
 /* A sent note is read, not written. It stays this size when the picture turns. */
-.img-region-pop.is-read { display: block; padding: 10px 12px; }
+.img-region-pop.is-read {
+  display: block;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
 .img-region-read { margin: 0; white-space: pre-wrap; }
 .img-region-when { margin: 4px 0 0; color: rgba(255, 255, 255, 0.62); font-size: 12px; }
 .img-region-pop.is-phone { font-size: 16px; }

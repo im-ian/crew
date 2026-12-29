@@ -1197,8 +1197,6 @@ pub fn last_rows(agent: &str, n: usize) -> Vec<ChatMessage> {
     })
 }
 
-/// Every row of the chat, copied out of memory, or for a parked chat taken
-/// as its file is read: one copy, not the read and a copy of it.
 /// Picture quotes in this chat, oldest first, including rows the window has
 /// not loaded. A reply still being written is left out. A parked chat is read
 /// a row at a time.
@@ -1212,6 +1210,8 @@ pub fn picture_quotes(agent: &str) -> Vec<crate::protocol::PictureQuote> {
     .collect()
 }
 
+/// Every row of the chat, copied out of memory, or for a parked chat taken
+/// as its file is read: one copy, not the read and a copy of it.
 pub fn messages(agent: &str) -> Vec<ChatMessage> {
     store::with_rows_at(agent, |rows| match rows {
         RowsAt::Mem(rows) => rows.to_vec(),

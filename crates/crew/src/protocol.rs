@@ -2152,6 +2152,8 @@ pub struct SkillUse {
 /// belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PictureQuote {
+    /// The chat row this quote was sent in. A number is not unique across rows.
+    pub id: String,
     pub path: String,
     pub ts: u64,
     pub note: String,

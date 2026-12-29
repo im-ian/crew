@@ -5,13 +5,24 @@ import { samePicturePath } from "./reply";
 
 /** One picture quote the daemon found in this chat. `note` runs through `marked:`. */
 export type PictureQuote = {
+  /** The chat row this quote was sent in. Two sends can reuse a number. */
+  id: string;
   path: string;
   ts: number;
   note: string;
 };
 
+/** Which sent box a hover or a bubble row is pointing at. The number is not unique. */
+export type SentMark = {
+  id: string;
+  /** Where this box sits among that message's boxes on this picture. */
+  at: number;
+};
+
 /** A box already sent, in the picture's own pixels. */
 export type SentBox = {
+  id: string;
+  at: number;
   n: number;
   x: number;
   y: number;
@@ -21,6 +32,21 @@ export type SentBox = {
   ts: number;
   marked: string;
 };
+
+export function sameSentMark(a: SentMark, b: SentMark): boolean {
+  return a.id === b.id && a.at === b.at;
+}
+
+/**
+ * The file or web address the preview is showing. A web picture has no path,
+ * so the address it was opened from is what the quote stored.
+ */
+export function pictureRef(shot: { path?: string; src?: string } | null | undefined): string {
+  const path = shot?.path?.trim() ?? "";
+  if (path) return path;
+  const src = shot?.src?.trim() ?? "";
+  return /^https?:\/\//i.test(src) ? src : "";
+}
 
 function parseNote(note: string) {
   return splitRegionNote(note.endsWith("\n") ? note : `${note}\n`);
@@ -34,12 +60,16 @@ function parseNote(note: string) {
 export function sentBoxes(path: string, quotes: readonly PictureQuote[]): SentBox[] {
   if (!path) return [];
   const out: SentBox[] = [];
+  const nextAt = new Map<string, number>();
   for (const quote of quotes) {
     if (!samePicturePath(path, quote.path)) continue;
     const parsed = parseNote(quote.note);
     if (!parsed.note) continue;
+    let at = nextAt.get(quote.id) ?? 0;
     for (const box of parsed.note.boxes) {
       out.push({
+        id: quote.id,
+        at,
         n: box.n,
         x: box.x,
         y: box.y,
@@ -49,7 +79,9 @@ export function sentBoxes(path: string, quotes: readonly PictureQuote[]): SentBo
         ts: quote.ts,
         marked: parsed.note.marked,
       });
+      at += 1;
     }
+    nextAt.set(quote.id, at);
   }
   out.sort((a, b) => a.n - b.n || a.ts - b.ts);
   return out;

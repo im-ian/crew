@@ -9,6 +9,7 @@ import { translate } from "../i18n";
 import { regionNote } from "../pictureRegions";
 import type { PictureQuote } from "../sentMarks";
 import { MediaPreview } from "./MediaPreview";
+import { RegionNotes } from "./RegionNotes";
 
 vi.mock("../clipboard", () => ({
   writeClipboardImage: vi.fn(async () => {}),
@@ -78,8 +79,14 @@ function shot(path = "/tmp/a.png", src = "/a.png") {
   return { src, alt: "a.png", kind: "image" as const, path };
 }
 
-function quote(path: string, regions: { n?: number; x: number; y: number; w: number; h: number; text?: string }[], ts: number): PictureQuote {
+function quote(
+  path: string,
+  regions: { n?: number; x: number; y: number; w: number; h: number; text?: string }[],
+  ts: number,
+  id = `m${ts}`,
+): PictureQuote {
   return {
+    id,
     path,
     ts,
     note: regionNote(
@@ -152,6 +159,67 @@ describe("reopening sent areas", () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
     });
     expect(document.querySelector(".img-region-pop.is-read")).not.toBeNull();
+  });
+
+  it("shows each area's own note when two boxes share a number", async () => {
+    const first = quote("/tmp/a.png", [{ n: 1, x: 10, y: 10, w: 30, h: 20, text: "첫째 글" }], 1, "m1");
+    const second = quote("/tmp/a.png", [{ n: 1, x: 80, y: 40, w: 30, h: 20, text: "둘째 글" }], 2, "m2");
+    mount(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} sent={{ quotes: [first, second] }} />);
+    await loadPicture();
+    const boxes = [...document.querySelectorAll<HTMLElement>(".img-region.is-sent")];
+    expect(boxes).toHaveLength(2);
+    const left = boxes.find((el) => el.style.left.startsWith("2.5"));
+    const right = boxes.find((el) => el.style.left.startsWith("20"));
+    if (!left || !right) throw new Error("boxes");
+    hover(left, "mouseover");
+    expect(left.className).toContain("is-now");
+    expect(right.className).not.toContain("is-now");
+    expect(document.querySelector(".img-region-pop.is-read")?.textContent).toContain("첫째 글");
+    hover(left, "mouseout");
+    hover(right, "mouseover");
+    expect(right.className).toContain("is-now");
+    expect(document.querySelector(".img-region-pop.is-read")?.textContent).toContain("둘째 글");
+  });
+
+  it("opens the second message's area 1 from its own row", async () => {
+    const note = (text: string) => regionNote(400, 200, [{ n: 1, x: 10, y: 10, w: 40, h: 30, text }], "/tmp/marked.png");
+    api.pictureQuotes = vi.fn(async () => [
+      { id: "m1", path: "/tmp/a.png", ts: 1, note: note("첫째 글") },
+      { id: "m2", path: "/tmp/a.png", ts: 2, note: note("둘째 글") },
+    ]);
+    const group = {
+      key: "/tmp/a.png",
+      ref: "/tmp/a.png",
+      src: "path" as const,
+      boxes: [{ n: 1, x: 10, y: 10, w: 40, h: 30, text: "자리" }],
+      marked: "/tmp/marked.png",
+    };
+    mount(
+      <>
+        <RegionNotes groups={[group]} agent="bot" messageId="m1" />
+        <RegionNotes groups={[{ ...group, boxes: [{ ...group.boxes[0], text: "자리 2" }] }]} agent="bot" messageId="m2" />
+      </>,
+    );
+    await act(async () => {
+      document.querySelectorAll<HTMLButtonElement>(".region-row")[1]?.click();
+      await Promise.resolve();
+    });
+    await loadPicture();
+    expect(document.querySelector(".img-region-pop.is-read")?.textContent).toContain("둘째 글");
+    expect(document.querySelector(".img-region-pop.is-read")?.textContent).not.toContain("첫째 글");
+  });
+
+  it("draws marks on a web picture from its address", async () => {
+    const url = "https://cdn.example/a.png";
+    const sent = quote(url, [{ n: 1, x: 4, y: 4, w: 20, h: 16, text: "주소의 글" }], NOW, "web");
+    mount(
+      <MediaPreview shots={[{ src: url, alt: "a", kind: "image" }]} start={0} onClose={() => {}} sent={{ quotes: [sent] }} />,
+    );
+    await loadPicture();
+    expect(document.querySelectorAll(".img-region.is-sent")).toHaveLength(1);
+    expect(document.querySelector(".img-preview-frame img")?.getAttribute("src")).toBe(url);
+    hover(document.querySelector(".img-region.is-sent")!, "mouseover");
+    expect(document.querySelector(".img-region-pop.is-read")?.textContent).toContain("주소의 글");
   });
 
   it("hides another note while a new one is being written, and numbers the new box after the sent ones", async () => {
@@ -227,6 +295,8 @@ describe("reopening sent areas", () => {
     const button = document.querySelector<HTMLButtonElement>(".is-region");
     expect(button?.className).toContain("is-hide");
     expect(button?.title).toBe("영역 1개 숨김");
+    expect(button?.getAttribute("aria-label")).toBe("영역 1개 숨김");
+    expect(button?.getAttribute("aria-pressed")).toBe("false");
     expect(document.querySelector(".img-region-badge")?.textContent).toBe("1");
     act(() => button?.click());
     expect(document.querySelectorAll(".img-region.is-sent")).toHaveLength(1);
@@ -240,9 +310,13 @@ describe("reopening sent areas", () => {
     const button = document.querySelector<HTMLButtonElement>(".is-region");
     expect(button?.className).toContain("is-view");
     expect(button?.title).toBe("영역 1개 보는 중");
+    expect(button?.getAttribute("aria-label")).toBe("영역 1개 보는 중");
+    expect(button?.getAttribute("aria-pressed")).toBe("false");
     expect(document.querySelector(".img-region-badge")?.textContent).toBe("1");
     act(() => button?.click());
     expect(document.querySelector(".is-region")?.className).toContain("is-on");
+    expect(document.querySelector(".is-region")?.getAttribute("aria-label")).toBe("영역 그리는 중");
+    expect(document.querySelector(".is-region")?.getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector(".img-preview-name")?.textContent).toBe("손가락으로 끌어서 영역을 그려요.");
     act(() => document.querySelector<HTMLButtonElement>(".bar-more")?.click());
     const hide = [...document.querySelectorAll<HTMLButtonElement>(".img-preview-more button")].find((el) =>

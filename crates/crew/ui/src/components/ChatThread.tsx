@@ -4956,7 +4956,7 @@ function Bubble({
                       <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} marksAgent={currentAgent?.id} />
                     ) : null}
                     {sent.groups.length ? (
-                      <RegionNotes groups={sent.groups} beforeComment={!!prose.trim()} agent={currentAgent?.id} />
+                      <RegionNotes groups={sent.groups} beforeComment={!!prose.trim()} agent={currentAgent?.id} messageId={m.id} />
                     ) : null}
                   </>
                 ) : undefined
