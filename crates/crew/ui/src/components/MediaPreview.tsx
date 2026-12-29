@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -37,16 +38,19 @@ import {
 } from "../imageZoom";
 import { fileName, type MediaKind } from "../markdown";
 import { isTypingTarget } from "../shortcuts";
-import { onPreviewClose, setPreviewMark, setPreviewSubject } from "../previewNote";
+import { onPreviewClose, setPreviewMark, setPreviewSlot, setPreviewSubject } from "../previewNote";
 import { previewCanAttach } from "../reply";
 import {
   clientToImagePx,
   markedPng,
+  placeRegionPop,
   regionBox,
+  regionLift,
   spanBox,
   type PictureMarks,
   type PictureRegion,
 } from "../pictureRegions";
+import { useMobile } from "../mobile";
 import { isWeb } from "../web";
 import { fileSrc } from "../transport";
 import { retryCopy, useShownMedia } from "../hiddenMedia";
@@ -68,6 +72,7 @@ import {
   RotateCw,
   Scan,
   SquareDashed,
+  Trash2,
 } from "../icons";
 import { CloseButton } from "./CloseButton";
 import { MissingNote } from "./MissingNote";
@@ -270,6 +275,7 @@ export function MediaPreview({
   };
 }) {
   const t = useT();
+  const mobile = useMobile();
   const closeRef = useRef<HTMLButtonElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const stepRef = useRef<(dir: -1 | 1) => void>(() => {});
@@ -277,6 +283,12 @@ export function MediaPreview({
   const swiped = useRef(false);
   const swept = useRef({ n: 0, until: 0 });
   const pendingRef = useRef<-1 | 1 | null>(null);
+  const editRef = useRef<{ index: number; fresh: boolean } | null>(null);
+  const closeNoteRef = useRef<(drop: boolean) => void>(() => {});
+  const cellRef = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+  const boxRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const keptWidth = useRef<number | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const motionRef = useRef<HTMLDivElement>(null);
@@ -409,8 +421,8 @@ export function MediaPreview({
   }, [shot?.src, shot?.kind]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Escape closes the picture wherever the caret is. The draft, its reply
-      // or edit, and whatever is behind the picture stay as they are.
+      // Escape closes the note first, and the picture on the next press. The
+      // draft, its reply or edit, and whatever is behind the picture stay.
       if (e.key === "Escape") {
         // 229: the Escape that ends a composition, as WebKit reports it.
         if (e.isComposing || e.keyCode === 229 || document.fullscreenElement) return;
@@ -419,6 +431,12 @@ export function MediaPreview({
         e.stopPropagation();
         if (pendingRef.current) {
           setPending(null);
+          return;
+        }
+        // Escape closes the note first. A box just drawn, with nothing
+        // written, goes with it. The next Escape still closes the picture.
+        if (editRef.current) {
+          closeNoteRef.current(true);
           return;
         }
         onClose();
@@ -477,6 +495,9 @@ export function MediaPreview({
   const [selecting, setSelecting] = useState(false);
   const [drawn, setDrawn] = useState<PictureRegion[]>([]);
   const [draft, setDraft] = useState<PictureRegion | null>(null);
+  const [edit, setEdit] = useState<{ index: number; fresh: boolean } | null>(null);
+  const [lift, setLift] = useState(0);
+  const [popAt, setPopAt] = useState<{ left: number; top: number; width: number } | null>(null);
   const [natural, setNatural] = useState({ w: 0, h: 0 });
   const canSelect = reply || !!marks;
   const regions = marks ? marks.of(index) : drawn;
@@ -484,10 +505,20 @@ export function MediaPreview({
     if (!marks) setDrawn(next);
     else if (shot) marks.set(index, { src: shot.src, width: natural.w, height: natural.h, regions: next });
   };
+  editRef.current = edit;
+  closeNoteRef.current = (drop: boolean) => {
+    const cur = editRef.current;
+    if (!cur) return;
+    const list = regions;
+    const text = list[cur.index]?.text ?? "";
+    if (drop && cur.fresh && !text.trim()) setRegions(list.filter((_, at) => at !== cur.index));
+    setEdit(null);
+  };
   // A new picture drops the boxes. They belong to the pixels of the one open.
   useEffect(() => {
     setDrawn([]);
     setDraft(null);
+    setEdit(null);
     setNatural({ w: 0, h: 0 });
     const img = imgRef.current;
     if (!img) return;
@@ -515,6 +546,7 @@ export function MediaPreview({
     setPreviewMark({
       width,
       height,
+      src,
       regions: list,
       save: async () => {
         const data = await markedPng(src, list, width, height);
@@ -525,6 +557,77 @@ export function MediaPreview({
     });
     return () => setPreviewMark(null);
   }, [reply, shot?.kind, shot?.src, regions, natural]);
+  // The note sits beside the box, in screen space, so a turn or a zoom moves
+  // the box and leaves the note the size it is. A phone pins it to the screen
+  // width and pushes the picture up until the box clears the keyboard.
+  useLayoutEffect(() => {
+    const place = () => {
+      const cur = edit;
+      const pop = popRef.current;
+      const cell = cellRef.current;
+      if (!cur || !pop || !cell || !regions[cur.index]) {
+        setLift((n) => (n === 0 ? n : 0));
+        setPopAt((at) => (at === null ? at : null));
+        return;
+      }
+      const field = pop.querySelector("textarea");
+      if (field instanceof HTMLTextAreaElement) {
+        field.style.height = "auto";
+        const max = mobile ? 130 : 105;
+        field.style.height = `${Math.min(field.scrollHeight, max)}px`;
+      }
+      const box = boxRefs.current[cur.index]?.getBoundingClientRect();
+      if (!box) return;
+      const view = cell.getBoundingClientRect();
+      const vv = window.visualViewport;
+      const screenRight = mobile && vv ? vv.offsetLeft + vv.width : window.innerWidth;
+      const limit = mobile && vv ? vv.offsetTop + vv.height : Number.POSITIVE_INFINITY;
+      const width = mobile ? Math.max(160, screenRight - 16) : 264;
+      const unliftedBottom = box.bottom + lift;
+      const nextLift = mobile ? regionLift(unliftedBottom, pop.offsetHeight, limit) : 0;
+      const delta = nextLift - lift;
+      const placed = placeRegionPop({
+        box: { left: box.left, top: box.top - delta, right: box.right, bottom: box.bottom - delta },
+        view: { left: view.left, top: view.top, right: view.right, bottom: view.bottom },
+        pop: { width, height: pop.offsetHeight },
+        phone: mobile,
+        screenRight,
+        limitBottom: limit,
+      });
+      const next = { left: placed.left, top: placed.top, width };
+      setLift((n) => (n === nextLift ? n : nextLift));
+      setPopAt((at) => (at && at.left === next.left && at.top === next.top && at.width === next.width ? at : next));
+    };
+    place();
+    // The chip, a longer draft, or the window can change the picture after
+    // the note was placed. The note follows the box it belongs to.
+    const ro = new ResizeObserver(place);
+    const img = imgRef.current;
+    const watched = cellRef.current;
+    if (img) ro.observe(img);
+    if (watched) ro.observe(watched);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", place);
+    vv?.addEventListener("scroll", place);
+    window.addEventListener("resize", place);
+    return () => {
+      ro.disconnect();
+      vv?.removeEventListener("resize", place);
+      vv?.removeEventListener("scroll", place);
+      window.removeEventListener("resize", place);
+    };
+  }, [edit, regions, mobile, lift, quarters, zoom.view, natural]);
+  // Select holds the chip's height before a box exists, so the first box and
+  // the last one going do not resize the picture under the note.
+  useLayoutEffect(() => {
+    setPreviewSlot(selecting && reply && shot?.kind === "image");
+  }, [selecting, reply, shot?.kind]);
+  useLayoutEffect(() => () => setPreviewSlot(false), []);
+  // The note opens before it has a screen position. A plain focus scrolls the
+  // picture to chase it. Opening another box focuses again; typing does not.
+  useLayoutEffect(() => {
+    noteRef.current?.focus({ preventScroll: true });
+  }, [edit?.index]);
   if (!shot) return null;
   const rotate = (delta: number) => {
     setSpin({ src: shot.src, quarters: (quarters + delta + 4) % 4 });
@@ -538,10 +641,13 @@ export function MediaPreview({
   const keep = (e: { stopPropagation: () => void }) => e.stopPropagation();
   const drawing = canSelect && selecting && shot.kind === "image" && !waiting && !failed;
   // A drag while Select is on draws a box in the picture's own pixels. Space
-  // still pans, and a press on a number does not start a box.
-  const onSelectDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
-    if (!drawing || e.button !== 0 || zoom.space) return;
-    if ((e.target as HTMLElement).closest("button")) return;
+  // still pans, and a press on a number does not start a box. A press that
+  // starts on a box draws too, once it moves far enough to be one.
+  const trackDraw = (
+    host: HTMLElement,
+    e: ReactPointerEvent,
+    done: (box: PictureRegion | null, how: "box" | "tap" | "cancel") => void,
+  ) => {
     const img = imgRef.current;
     if (!img || natural.w <= 0) return;
     const size = { width: natural.w, height: natural.h };
@@ -549,7 +655,6 @@ export function MediaPreview({
     if (!start) return;
     e.stopPropagation();
     e.preventDefault();
-    const host = e.currentTarget;
     try {
       host.setPointerCapture(e.pointerId);
     } catch {
@@ -573,18 +678,51 @@ export function MediaPreview({
       host.removeEventListener("pointermove", move);
       host.removeEventListener("pointerup", up);
       host.removeEventListener("pointercancel", up);
-      if (zoom.wasPinched()) {
+      if (zoom.wasPinched() || ev.type === "pointercancel") {
         setDraft(null);
+        done(null, "cancel");
         return;
       }
       const point = at(ev) ?? start;
       const box = regionBox(start, point);
       setDraft(null);
-      if (box) setRegions([...regions, box]);
+      done(box, box ? "box" : "tap");
     };
     host.addEventListener("pointermove", move);
     host.addEventListener("pointerup", up);
     host.addEventListener("pointercancel", up);
+  };
+  const addBox = (box: PictureRegion) => {
+    setRegions([...regions, box]);
+    setEdit({ index: regions.length, fresh: true });
+  };
+  const onSelectDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (!drawing || e.button !== 0 || zoom.space) return;
+    if ((e.target as HTMLElement).closest("button")) return;
+    trackDraw(e.currentTarget, e, (box, how) => {
+      if (how === "box" && box) addBox(box);
+    });
+  };
+  const onRegionDown = (e: ReactPointerEvent<HTMLSpanElement>, index: number) => {
+    if ((e.target as HTMLElement).closest("button")) {
+      e.stopPropagation();
+      return;
+    }
+    if (!drawing || e.button !== 0 || zoom.space) {
+      e.stopPropagation();
+      return;
+    }
+    // The picture behind this box must not start a second drag.
+    e.stopPropagation();
+    trackDraw(e.currentTarget, e, (box, how) => {
+      if (how === "box" && box) {
+        addBox(box);
+        return;
+      }
+      if (how === "tap") {
+        setEdit((cur) => ({ index, fresh: !!cur && cur.index === index && cur.fresh }));
+      }
+    });
   };
   // Zoom and Select own the drag. Paging stays off so a swipe does not pan or draw.
   const pagingOff = zoom.view.scale > MIN_SCALE || drawing;
@@ -602,6 +740,7 @@ export function MediaPreview({
   const go = (next: number, dir: -1 | 1) => {
     setDrawn([]);
     setDraft(null);
+    setEdit(null);
     setSpin(null);
     zoom.fit();
     play(dir > 0 ? "is-next" : "is-prev");
@@ -730,7 +869,7 @@ export function MediaPreview({
             {canSelect && !waiting ? (
               <button
                 type="button"
-                className={selecting ? "is-on" : undefined}
+                className={selecting ? "is-region is-on" : "is-region"}
                 aria-pressed={selecting}
                 aria-label={t("image.select")}
                 title={t("image.select")}
@@ -841,7 +980,7 @@ export function MediaPreview({
           onClick={onClose}
         />
       </div>
-      <div className="img-preview-cell">
+      <div className="img-preview-cell" ref={cellRef}>
         {canPage ? (
           <div className="img-preview-edges">
             <button
@@ -871,7 +1010,7 @@ export function MediaPreview({
           <span
             className="img-preview-frame"
             style={{
-              transform: `translate(${zoom.view.x}px, ${zoom.view.y}px) scale(${zoom.view.scale}) rotate(${quarters * 90}deg)`,
+              transform: `translate(${zoom.view.x}px, ${zoom.view.y - lift}px) scale(${zoom.view.scale}) rotate(${quarters * 90}deg)`,
             }}
             onPointerDown={onSelectDown}
           >
@@ -900,23 +1039,45 @@ export function MediaPreview({
               }}
             />
             {natural.w > 0
-              ? regions.map((box, i) => (
-                  <span key={i} className="img-region" style={regionStyle(box, natural)}>
+              ? regions
+                  .map((box, i) => ({ box, i, n: box.n ?? i + 1, area: box.w * box.h }))
+                  .sort((a, b) => b.area - a.area || a.i - b.i)
+                  .map(({ box, i, n }, rank) => (
+                  <span
+                    key={i}
+                    ref={(el) => {
+                      boxRefs.current[i] = el;
+                    }}
+                    className={"img-region" + (edit?.index === i ? " is-now" : "")}
+                    style={{ ...regionStyle(box, natural), zIndex: rank + 1 }}
+                    onPointerDown={(e) => onRegionDown(e, i)}
+                    onClick={() => {
+                      // A drag's click arrives after pointerup, and after any
+                      // microtask. While Select is on, pointerup already opened
+                      // the box or drew a new one, so this click must not open
+                      // the box underneath.
+                      if (drawing) return;
+                      setEdit((cur) => ({ index: i, fresh: !!cur && cur.index === i && cur.fresh }));
+                    }}
+                  >
                     <button
                       type="button"
                       className="img-region-n"
-                      aria-label={t("image.regionRemove", { n: String(i + 1) })}
-                      onClick={() => setRegions(regions.filter((_, at) => at !== i))}
+                      aria-label={t("image.regionEdit", { n: String(n) })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEdit((cur) => ({ index: i, fresh: !!cur && cur.index === i && cur.fresh }));
+                      }}
                     >
-                      {i + 1}
+                      {n}
                     </button>
                   </span>
                 ))
               : null}
             {natural.w > 0 && draft ? (
-              <span className="img-region" style={regionStyle(draft, natural)}>
+              <span className="img-region is-draft" style={regionStyle(draft, natural)}>
                 <span className="img-region-n" aria-hidden="true" style={{ pointerEvents: "none" }}>
-                  {regions.length + 1}
+                  {regions.reduce((max, r, i) => Math.max(max, r.n ?? i + 1), 0) + 1}
                 </span>
               </span>
             ) : null}
@@ -940,6 +1101,60 @@ export function MediaPreview({
         ) : null}
         </div>
       </div>
+      {edit && regions[edit.index] ? (
+        <div
+          ref={popRef}
+          className={"img-region-pop" + (mobile ? " is-phone" : "")}
+          style={popAt ? { left: popAt.left, top: popAt.top, width: popAt.width } : undefined}
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={keep}
+          onClick={keep}
+        >
+          <textarea
+            key={edit.index}
+            ref={noteRef}
+            rows={1}
+            aria-label={t("image.regionWrite")}
+            placeholder={t("image.regionWrite")}
+            value={regions[edit.index].text ?? ""}
+            onChange={(e) => {
+              const text = e.target.value;
+              const at = edit.index;
+              setRegions(regions.map((r, i) => (i === at ? { ...r, text } : r)));
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter" && !e.shiftKey && !mobile) {
+                e.preventDefault();
+                closeNoteRef.current(false);
+              }
+            }}
+          />
+          <div className="img-region-acts">
+            <button
+              type="button"
+              aria-label={t("image.regionDelete")}
+              title={t("image.regionDelete")}
+              onClick={() => {
+                const at = edit.index;
+                setRegions(regions.filter((_, i) => i !== at));
+                setEdit(null);
+              }}
+            >
+              <Trash2 size={mobile ? 18 : 15} />
+            </button>
+            <button
+              type="button"
+              className="is-done"
+              aria-label={t("image.regionDone")}
+              title={t("image.regionDone")}
+              onClick={() => closeNoteRef.current(false)}
+            >
+              <Check size={mobile ? 18 : 16} />
+            </button>
+          </div>
+        </div>
+      ) : null}
       {pending != null ? (
         <div className="img-preview-ask" role="alertdialog" aria-label={t("image.regionDrop")}>
           <p>{t("image.regionDrop")}</p>

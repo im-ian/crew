@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { clientToImagePx, paintRegions, regionBox, regionNote, spanBox, markedDataUrl } from "./pictureRegions";
+import { clientToImagePx, paintRegions, placeRegionPop, regionBox, regionLift, regionNote, spanBox, splitRegionNote, markedDataUrl } from "./pictureRegions";
 
 const box = { left: 0, top: 0, width: 200, height: 100 };
 const natural = { width: 400, height: 200 };
@@ -37,6 +37,51 @@ describe("regionNote", () => {
     expect(regionNote(400, 200, [{ x: 10, y: 20, w: 30, h: 40 }], "/tmp/marked.png")).toBe(
       "image 400x200\n1: x=10 y=20 w=30 h=40\nmarked: /tmp/marked.png",
     );
+  });
+
+  it("keeps words, a blank line, and a line that starts like the machine's", () => {
+    const text = "한 줄\n\nmarked: 글\n```\n끝";
+    const note = regionNote(400, 200, [{ x: 1, y: 2, w: 3, h: 4, n: 4, text }, { x: -2, y: 0, w: 3, h: 4, n: 7, text: "  " }], "/tmp/marked.png");
+    expect(note).toBe("image 400x200\n4: x=1 y=2 w=3 h=4\n````\n" + text + "\n````\n7: x=-2 y=0 w=3 h=4\nmarked: /tmp/marked.png");
+    expect(splitRegionNote(note)).toEqual({
+      note: {
+        width: 400,
+        height: 200,
+        count: 2,
+        boxes: [
+          { n: 4, x: 1, y: 2, w: 3, h: 4, text },
+          { n: 7, x: -2, y: 0, w: 3, h: 4, text: "" },
+        ],
+        marked: "/tmp/marked.png",
+        raw: note,
+      },
+      body: "",
+    });
+    const withWords = `${note}\n\n전체적으로`;
+    expect(splitRegionNote(withWords).body).toBe("전체적으로");
+    expect(splitRegionNote("image 3x4\n\nhello").note).toBeNull();
+    expect(splitRegionNote("image 10x10\n1: x=0 y=0 w=1 h=1\n```\n안 닫힘\nmarked: /x").note).toBeNull();
+  });
+});
+
+describe("placeRegionPop", () => {
+  const view = { left: 0, top: 0, right: 800, bottom: 600 };
+  const pop = { width: 264, height: 40 };
+  const place = (box: { left: number; top: number; right: number; bottom: number }, phone = false, limitBottom = 900) =>
+    placeRegionPop({ box, view, pop, phone, screenRight: phone ? 390 : 800, limitBottom });
+
+  it("opens on the first side that has the room", () => {
+    expect(place({ left: 100, top: 80, right: 200, bottom: 160 })).toEqual({ side: "right", left: 214, top: 80 });
+    expect(place({ left: 700, top: 80, right: 780, bottom: 160 })).toEqual({ side: "left", left: 426, top: 80 });
+    expect(place({ left: 10, top: 10, right: 790, bottom: 80 })).toEqual({ side: "below", left: 10, top: 90 });
+    expect(place({ left: 10, top: 540, right: 790, bottom: 590 })).toEqual({ side: "above", left: 10, top: 488 });
+  });
+
+  it("pins a phone's note to the screen and stays above the keyboard", () => {
+    expect(place({ left: 40, top: 100, right: 200, bottom: 180 }, true, 500)).toEqual({ side: "below", left: 40, top: 190 });
+    expect(place({ left: 40, top: 100, right: 200, bottom: 180 }, true, 200)).toEqual({ side: "above", left: 40, top: 44 });
+    expect(regionLift(400, 40, 500)).toBe(0);
+    expect(regionLift(480, 40, 500)).toBe(38);
   });
 });
 

@@ -1949,6 +1949,11 @@ pub(crate) mod tests {
             assert!(s.redact(&basic).contains(MASK), "{lead}");
         }
         assert_eq!(s.redact("nothing here"), "nothing here");
+        // A value written only inside a picture's region note is still a value.
+        let noted = format!("image 10x10\n1: x=0 y=0 w=1 h=1\n```\nsee {value} here\n```\nmarked: /tmp/m.png");
+        let hidden = s.redact(&noted);
+        assert!(!hidden.contains(value), "{hidden}");
+        assert!(hidden.contains(MASK), "{hidden}");
         let (_, n) = s.masks().redact_counted(&format!("{value} and {value}"));
         assert_eq!(n, 2);
     }

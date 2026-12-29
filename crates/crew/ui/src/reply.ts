@@ -270,8 +270,9 @@ export function previewCanAttach(ref: string, kind: string): boolean {
   return resolveLocalPath(s) !== null;
 }
 
-/** The same file, so a picture already in the draft is not attached again. */
-function samePicturePath(have: string, path: string): boolean {
+/** The same file, so a picture already in the draft is not attached again.
+ * A quote and an attachment compare through here too: Windows paths and `%20`. */
+export function samePicturePath(have: string, path: string): boolean {
   if (have === path) return true;
   const a = resolveLocalPath(have);
   const b = resolveLocalPath(path);

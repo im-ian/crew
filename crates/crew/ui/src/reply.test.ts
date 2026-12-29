@@ -244,10 +244,29 @@ describe("a reply to a picture", () => {
     expect(sent).toContain(note);
     const { reply, body } = splitReply(sent);
     expect(body).toBe("여기 고쳐 줘");
-    expect(reply?.regions).toEqual({ width: 2560, height: 1720, count: 2, marked: "/m/regions.png", raw: note });
+    expect(reply?.regions).toEqual({
+      width: 2560,
+      height: 1720,
+      count: 2,
+      boxes: [
+        { n: 1, x: 1284, y: 1019, w: 860, h: 98, text: "" },
+        { n: 2, x: 5, y: 6, w: 7, h: 8, text: "" },
+      ],
+      marked: "/m/regions.png",
+      raw: note,
+    });
     expect(pictureQuote(reply)?.regions?.count).toBe(2);
     // Boxes with no words leave an empty body.
     expect(splitReply(wrapPictureReply("", "/p/a.png", note)).body).toBe("");
+  });
+
+  it("keeps a blank line and a marked line inside a region's words", () => {
+    const text = "한 줄\n\nmarked: 글\n```\n끝";
+    const note = regionNote(400, 200, [{ x: 1, y: 2, w: 3, h: 4, n: 4, text }], "/m/r.png");
+    const { reply, body } = splitReply(wrapPictureReply("전체적으로", "/p/a.png", note));
+    expect(body).toBe("전체적으로");
+    expect(reply?.regions?.boxes).toEqual([{ n: 4, x: 1, y: 2, w: 3, h: 4, text }]);
+    expect(reply?.regions?.raw).toBe(note);
   });
 
   it("sends the boxes again when a picture reply is edited", () => {

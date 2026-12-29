@@ -474,4 +474,27 @@ describe("styles.css", () => {
     );
     expect(field).toContain("max-height: 120px");
   });
+
+  it("keeps a mark-only count above the picture and the group thumb like a chip", () => {
+    const above = source.match(/\.region-count\.is-above\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(above).toMatch(/margin:\s*0 0 var\(--space-6\) auto/);
+    expect(above).not.toMatch(/-\d+px/);
+    const thumb = source.match(/\.bubble\.md img\.region-note-thumb\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(thumb).toMatch(/width:\s*28px/);
+    expect(thumb).toMatch(/height:\s*20px/);
+    expect(thumb).toMatch(/object-fit:\s*cover/);
+    expect(thumb).toMatch(/border-radius:\s*5px/);
+  });
+
+  it("shows the open picture's regions as a chip above the composer", () => {
+    const chip = source.match(/\.composer-region\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(chip).toMatch(/height:\s*28px/);
+    const thumb = source.match(/\.composer-region img\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(thumb).toMatch(/width:\s*30px/);
+    expect(thumb).toMatch(/height:\s*21px/);
+    expect(thumb).toMatch(/object-fit:\s*cover/);
+    expect(thumb).toMatch(/border-radius:\s*5px/);
+    const slot = source.match(/\.composer-region-slot\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(slot).toMatch(/height:\s*28px/);
+  });
 });

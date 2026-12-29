@@ -27,14 +27,41 @@ const closers = new Set<() => void>();
 export type PreviewMark = {
   width: number;
   height: number;
+  /** A URL the chat bar can draw as the small thumbnail. */
+  src: string;
   regions: PictureRegion[];
   save: () => Promise<string>;
 };
 
 let mark: PreviewMark | null = null;
+/** The chip above the chat bar. A new object only when the picture or the count changes. */
+let chip: { src: string; count: number } | null = null;
+/** Select is on, so the bar keeps the chip's height before the first box. */
+let slot = false;
+
+function rememberChip(next: PreviewMark | null): boolean {
+  const count = next?.regions.length ?? 0;
+  const src = count > 0 ? next?.src ?? "" : "";
+  if (!src) {
+    const same = chip === null;
+    chip = null;
+    return same;
+  }
+  if (chip?.src === src && chip.count === count) return true;
+  chip = { src, count };
+  return false;
+}
 
 export function setPreviewMark(next: PreviewMark | null): void {
+  const had = (mark?.regions.length ?? 0) > 0;
   mark = next;
+  const unchanged = rememberChip(next);
+  const has = (mark?.regions.length ?? 0) > 0;
+  // Typing in a box leaves the count as it was, so the chat bar does not
+  // redraw on every letter. A new box, the last one going, or another picture
+  // does: Send follows the count, and the chip follows the picture too.
+  if (unchanged && had === has) return;
+  for (const listener of listeners) listener();
 }
 
 /** The open picture's boxes, read when a note is sent. Null when there are none. */
@@ -92,4 +119,25 @@ function subscribe(listener: () => void): () => void {
 /** The name of the file the open preview shows, or null. */
 export function usePreviewNote(): string | null {
   return useSyncExternalStore(subscribe, () => current?.name ?? null, () => null);
+}
+
+/** Whether the open picture has boxes. An empty whole-picture note can still go. */
+export function usePreviewRegions(): boolean {
+  return useSyncExternalStore(subscribe, () => (mark?.regions.length ?? 0) > 0, () => false);
+}
+
+/** The thumbnail and count above the chat bar, or null when the picture has no boxes. */
+export function usePreviewChip(): { src: string; count: number } | null {
+  return useSyncExternalStore(subscribe, () => chip, () => null);
+}
+
+/** Keep the chip's height while Select is on and the picture has no boxes yet. */
+export function setPreviewSlot(next: boolean): void {
+  if (slot === next) return;
+  slot = next;
+  for (const listener of listeners) listener();
+}
+
+export function usePreviewSlot(): boolean {
+  return useSyncExternalStore(subscribe, () => slot, () => false);
 }
