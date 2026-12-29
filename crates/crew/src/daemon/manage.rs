@@ -5869,7 +5869,7 @@ mod tests {
             // Rested long ago: the first tick tells its maker it goes in two minutes.
             let t0 = now_ms_u64();
             subs::tick_at(t0);
-            let warned = subs::warn_shown(&kid, &sub_line(&kid), subs::Why::Idle, true, ko);
+            let warned = subs::warn_shown(&kid, &sub_line(&kid), true, ko);
             assert!(crate::transcript::messages(&lead).iter().any(|m| m.text == warned), "the maker was told");
             assert!(!warned.contains("crew ") && !warned.contains('`') && !warned.contains("--"), "{warned}");
             let kid_heard = kid.clone();
@@ -5956,7 +5956,7 @@ mod tests {
             fake_bot(&lead, "");
             make_sub(&kid, &lead);
             crate::groups::save(&[group("g1", &[&lead, &kid], Some(&lead))]).unwrap();
-            let warned = subs::warn_shown(&kid, &sub_line(&kid), subs::Why::Idle, true, ko);
+            let warned = subs::warn_shown(&kid, &sub_line(&kid), true, ko);
             // The tick runs while the change about bots holds the lock.
             let held = run_lock().lock().unwrap();
             let tick = std::thread::spawn(|| subs::tick_at(now_ms_u64()));
