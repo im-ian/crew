@@ -186,7 +186,9 @@ describe("regions on a picture", () => {
     mount(<MediaPreview shots={[shot()]} start={0} onClose={() => {}} />);
     await loadPicture();
     act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    expect(document.querySelectorAll(".img-preview-bar button.is-region.is-on")).toHaveLength(1);
     drag([10, 10], [110, 60]);
+    expect(document.querySelectorAll(".img-region.is-now")).toHaveLength(1);
     const area = document.querySelector<HTMLTextAreaElement>(".img-region-pop textarea");
     expect(area?.getAttribute("placeholder")).toBe("이 부분에 대해 적어 주세요.");
     const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
@@ -201,6 +203,7 @@ describe("regions on a picture", () => {
     // A second box, still empty, goes away with Escape. The first note stays.
     drag([20, 20], [80, 70]);
     expect(labels()).toEqual(["1", "2"]);
+    expect(document.querySelectorAll(".img-region.is-now")).toHaveLength(1);
     act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
     expect(labels()).toEqual(["1"]);
     expect(document.querySelector(".img-region-pop")).toBeNull();
@@ -288,6 +291,49 @@ describe("regions on a picture", () => {
     });
     expect(sent).toEqual([withReply(body, [], { ref: PATH }, false)]);
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it("sends the areas when the whole-picture note is empty, and not a suggestion", async () => {
+    vi.spyOn(api, "saveUpload").mockResolvedValue("/tmp/uploads/marked.png");
+    pictureBytes();
+    canvasStub();
+    const sent: string[] = [];
+    function Chat() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <Composer
+            agents={bots}
+            selected="a"
+            selectedKind="agent"
+            placeholder="메시지"
+            suggest="머지해줘"
+            onSend={async (raw) => {
+              sent.push(raw);
+              return true;
+            }}
+          />
+          {open ? <MediaPreview shots={[shot()]} start={0} onClose={() => setOpen(false)} /> : null}
+        </>
+      );
+    }
+    mount(<Chat />);
+    await loadPicture();
+    const box = document.querySelector<HTMLElement>(".composer-input")!;
+    const send = () => document.querySelector<HTMLButtonElement>("button[type='submit']")!;
+    expect(box.getAttribute("data-placeholder")).toBe('"a.png"에 대한 메시지');
+    expect(send().disabled).toBe(true);
+    act(() => document.querySelector<HTMLButtonElement>("[aria-label='영역 선택']")?.click());
+    drag([10, 10], [110, 60]);
+    expect(box.getAttribute("data-placeholder")).toBe("전체에 대해 할 말을 적어 주세요.");
+    expect(send().disabled).toBe(false);
+    await act(async () => {
+      send().click();
+    });
+    const note = regionNote(400, 200, [{ x: 20, y: 20, w: 200, h: 100 }], "/tmp/uploads/marked.png");
+    const picture = attachMarkdown({ name: "a.png", path: PATH, image: true });
+    expect(sent).toEqual([withReply(picture, [], { ref: PATH }, false, note)]);
+    expect(sent[0]).not.toContain("머지해줘");
   });
 
   it("leaves the picture up when the marked copy cannot be saved", async () => {
@@ -387,7 +433,8 @@ describe("regions on a picture", () => {
       document.querySelector<HTMLButtonElement>("button[type='submit']")!.click();
     });
     const note = regionNote(400, 200, [{ x: 20, y: 20, w: 200, h: 100, text: "버튼이 작아요." }], "/tmp/uploads/marked.png");
-    expect(sent).toEqual([withReply(NOTE, [], { ref: PATH }, false, note)]);
+    const body = [NOTE, attachMarkdown({ name: "a.png", path: PATH, image: true })].join("\n\n");
+    expect(sent).toEqual([withReply(body, [], { ref: PATH }, false, note)]);
   });
 });
 

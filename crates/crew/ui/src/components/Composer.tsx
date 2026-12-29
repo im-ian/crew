@@ -18,7 +18,7 @@ import { sendSteers, steerFor, type Delivery, type Steer } from "../deliveryPref
 import { composerAfterSend } from "../sendGate";
 import { stepQueuePick } from "../queuePick";
 import { MAX_REPLIES, oneLine, PICTURE_FROM, pictureQuote, previewAttach, sameReply, withReply, type ReplyTarget } from "../reply";
-import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewNote } from "../previewNote";
+import { closePreview, openPreview, previewClosesOnSend, previewMark, usePreviewNote, usePreviewRegions } from "../previewNote";
 import { regionNote, saveMarks, splitRegionNote, type PictureMarks } from "../pictureRegions";
 import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
@@ -172,6 +172,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const t = useT();
   // A picture preview is open over the chat: the bar asks for a note about it.
   const previewNote = usePreviewNote();
+  const previewRegions = usePreviewRegions();
   const labelOf = useBotLabel();
   const groups = useLabelGroups();
   const inputRef = useRef<HTMLDivElement>(null);
@@ -957,7 +958,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   // Offered on an empty box only: the first typed letter takes it away.
   const offered =
-    suggest && empty && dismissed !== suggest && spent !== suggest && !previewNote && !editing && !replies.length && attaches.length === 0 && !busy && !watching && !drawing
+    suggest && empty && dismissed !== suggest && spent !== suggest && !previewNote && !previewRegions && !editing && !replies.length && attaches.length === 0 && !busy && !watching && !drawing
       ? suggest
       : null;
 
@@ -981,8 +982,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     const text = mentionIds(serializeEditor(el).trim(), agents, groups);
     const files = attaches.map(attachMarkdown).filter(Boolean);
     let raw = [text, files.join("\n")].filter(Boolean).join("\n\n");
-    // An empty box with a suggestion sends the suggestion.
-    if (!raw.trim()) {
+    // An empty box with a suggestion sends the suggestion. Boxes on the open
+    // picture go instead, even when the whole-picture note was left empty.
+    if (!raw.trim() && !(previewMark()?.regions.length)) {
       if (!offered) return;
       raw = offered;
     }
@@ -1411,9 +1413,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               ? t("composer.watching")
               : busy
                 ? t("composer.busy")
-                : previewNote
-                  ? t("composer.placeholder.preview", { name: previewNote })
-                  : placeholder
+                : previewRegions
+                  ? t("composer.placeholder.regions")
+                  : previewNote
+                    ? t("composer.placeholder.preview", { name: previewNote })
+                    : placeholder
           }
           onInput={() => {
             refreshEmpty();
@@ -1638,7 +1642,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           aria-label={
             offered ? t("composer.suggest.send", { text: offered }) : t(editing ? "composer.editSave" : "composer.send")
           }
-          disabled={!selected || (empty && !attaches.length && !offered)}
+          disabled={!selected || (empty && !attaches.length && !offered && !previewRegions)}
         >
           <ArrowUp size={16} />
         </button>

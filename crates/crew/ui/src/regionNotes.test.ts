@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { setHomeDir } from "./homeDir";
 import { regionNote } from "./pictureRegions";
 import { splitReplies, wrapReplies } from "./reply";
 import { imageDest, pictureKey, regionCopy, sentRegions } from "./regionNotes";
@@ -61,5 +62,23 @@ describe("sentRegions", () => {
     expect(sent.hidden).toEqual([0]);
     expect(sent.groups).toEqual([]);
     expect(sent.badges).toEqual([{ key: "/tmp/화면 (1).png", count: 2 }]);
+  });
+
+  it("matches a Windows path and a home path the way an attachment does", () => {
+    const win = wrapReplies("![a.png](C:\\Users\\me\\a%20b.png)", [
+      { id: "", from: "picture", snippet: "C:\\Users\\me\\a b.png", regions: note },
+    ]);
+    expect(sentRegions(splitReplies(win).replies, splitReplies(win).body).hidden).toEqual([0]);
+    setHomeDir("/Users/me");
+    try {
+      const home = wrapReplies("![a.png](/Users/me/pics/a.png)", [
+        { id: "", from: "picture", snippet: "~/pics/a.png", regions: note },
+      ]);
+      const sent = sentRegions(splitReplies(home).replies, splitReplies(home).body);
+      expect(sent.hidden).toEqual([0]);
+      expect(sent.groups[0]?.key).toBe("/Users/me/pics/a.png");
+    } finally {
+      setHomeDir(null);
+    }
   });
 });

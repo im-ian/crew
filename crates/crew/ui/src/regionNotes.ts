@@ -1,5 +1,5 @@
 import type { RegionBox, RegionNote } from "./pictureRegions";
-import { pictureQuote } from "./reply";
+import { pictureQuote, samePicturePath } from "./reply";
 
 /** One picture's notes, in the order the message quoted it. */
 export type RegionGroup = {
@@ -65,12 +65,10 @@ export function sentRegions(
   replies: { from: string; snippet: string; regions?: RegionNote }[],
   media: string,
 ): SentRegions {
-  const imageKeys = new Set<string>();
+  const dests: string[] = [];
   for (const line of media.split("\n")) {
     const dest = imageDest(line);
-    if (!dest) continue;
-    const key = pictureKey(dest);
-    if (key) imageKeys.add(key);
+    if (dest) dests.push(dest);
   }
   const hidden: number[] = [];
   const badges: { key: string; count: number }[] = [];
@@ -80,13 +78,17 @@ export function sentRegions(
     const picture = pictureQuote(reply);
     if (!picture?.regions) return;
     const key = pictureKey(picture.ref);
-    const attached = !!key && imageKeys.has(key);
-    if (attached) hidden.push(index);
-    if (!key || seen.has(key)) return;
-    seen.add(key);
+    // Same file as an attachment: `samePicturePath` (Windows, `~`, `%20`), and
+    // the key for a `<>` or `file://` spelling that key already folds together.
+    const dest = dests.find((have) => samePicturePath(have, picture.ref) || pictureKey(have) === key);
+    if (dest) hidden.push(index);
+    // The badge is looked up from the path the image renders, which is the attachment.
+    const groupKey = dest ? pictureKey(dest) : key;
+    if (!groupKey || seen.has(groupKey)) return;
+    seen.add(groupKey);
     const boxes = picture.regions.boxes;
-    if (boxes.some((box) => box.text.trim())) groups.push({ key, ref: picture.ref, src: picture.src, boxes });
-    else if (attached && boxes.length) badges.push({ key, count: boxes.length });
+    if (boxes.some((box) => box.text.trim())) groups.push({ key: groupKey, ref: picture.ref, src: picture.src, boxes });
+    else if (dest && boxes.length) badges.push({ key: groupKey, count: boxes.length });
   });
   return { hidden, badges, groups };
 }

@@ -34,7 +34,12 @@ export type PreviewMark = {
 let mark: PreviewMark | null = null;
 
 export function setPreviewMark(next: PreviewMark | null): void {
+  const had = (mark?.regions.length ?? 0) > 0;
   mark = next;
+  // The chat bar enables Send from this. A new box, or the last one going, is
+  // the only change it needs to hear. Typing in a box leaves the count as it was.
+  if (had === (mark?.regions.length ?? 0) > 0) return;
+  for (const listener of listeners) listener();
 }
 
 /** The open picture's boxes, read when a note is sent. Null when there are none. */
@@ -92,4 +97,9 @@ function subscribe(listener: () => void): () => void {
 /** The name of the file the open preview shows, or null. */
 export function usePreviewNote(): string | null {
   return useSyncExternalStore(subscribe, () => current?.name ?? null, () => null);
+}
+
+/** Whether the open picture has boxes. An empty whole-picture note can still go. */
+export function usePreviewRegions(): boolean {
+  return useSyncExternalStore(subscribe, () => (mark?.regions.length ?? 0) > 0, () => false);
 }

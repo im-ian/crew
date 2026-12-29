@@ -816,7 +816,7 @@ export function MediaPreview({
             {canSelect && !waiting ? (
               <button
                 type="button"
-                className={selecting ? "is-on" : undefined}
+                className={selecting ? "is-region is-on" : "is-region"}
                 aria-pressed={selecting}
                 aria-label={t("image.select")}
                 title={t("image.select")}
@@ -995,7 +995,7 @@ export function MediaPreview({
                     ref={(el) => {
                       boxRefs.current[i] = el;
                     }}
-                    className="img-region"
+                    className={"img-region" + (edit?.index === i ? " is-now" : "")}
                     style={{ ...regionStyle(box, natural), zIndex: rank + 1 }}
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => setEdit((cur) => ({ index: i, fresh: !!cur && cur.index === i && cur.fresh }))}

@@ -6491,6 +6491,13 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 .img-preview-bar button.is-on {
   background: rgba(255, 255, 255, 0.22);
 }
+/* Region select, on: a filled blue circle. The other on-buttons in this bar stay dim. */
+.img-preview-bar button.is-region.is-on,
+.img-preview-bar button.is-region.is-on:hover:not(:disabled),
+.img-preview-bar button.is-region.is-on:focus-visible {
+  background: #3b82f6;
+  color: #fff;
+}
 .img-preview-gap {
   width: 1px;
   align-self: stretch;
@@ -6727,6 +6734,8 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   pointer-events: auto;
   cursor: pointer;
 }
+/* The box whose note is open. A light fill, so it reads among the others. */
+.img-region.is-now { background: rgba(59, 130, 246, 0.12); }
 /* The rubber band follows the drag. It is not a box to press yet. */
 .img-region.is-draft { pointer-events: none; }
 .img-region-n {
