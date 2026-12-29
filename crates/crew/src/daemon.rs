@@ -197,7 +197,9 @@ static CONFIGS: OnceLock<Mutex<HashMap<String, AgentConfig>>> = OnceLock::new();
 static INBOX: OnceLock<Mutex<HashMap<String, VecDeque<PendingDelivery>>>> = OnceLock::new();
 /// The inbox rows a headless turn took, so a stop before any stdout can put
 /// each one back. Dropped when the turn finishes or the rows are put back.
-static PROMPTS: OnceLock<Mutex<HashMap<String, Vec<PendingDelivery>>>> = OnceLock::new();
+///
+/// With them, the epoch that turn began in.
+static PROMPTS: OnceLock<Mutex<HashMap<String, (u64, Vec<PendingDelivery>)>>> = OnceLock::new();
 static ORIGINS: OnceLock<Mutex<HashMap<String, TurnOrigin>>> = OnceLock::new();
 static PENDING_HANDOFFS: OnceLock<Mutex<HashMap<String, Vec<PendingHandoff>>>> = OnceLock::new();
 /// Jobs that wait on a bot's turn in progress, then run one at a time in order.
@@ -886,7 +888,7 @@ impl Drop for Closing {
     }
 }
 
-fn prompts() -> &'static Mutex<HashMap<String, Vec<PendingDelivery>>> {
+fn prompts() -> &'static Mutex<HashMap<String, (u64, Vec<PendingDelivery>)>> {
     PROMPTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -911,7 +913,7 @@ fn one_prompt(
 }
 
 /// `true` when `prompt` is what a later silent stop should put back.
-fn remember_prompt(id: &str, prompt: Vec<PendingDelivery>) -> bool {
+fn remember_prompt(id: &str, epoch: u64, prompt: Vec<PendingDelivery>) -> bool {
     if prompt.is_empty() {
         return false;
     }
@@ -928,7 +930,7 @@ fn remember_prompt(id: &str, prompt: Vec<PendingDelivery>) -> bool {
         .filter_map(|item| item.msg_id.clone())
         .collect();
     if let Ok(mut map) = prompts().lock() {
-        map.insert(id.to_string(), prompt);
+        map.insert(id.to_string(), (epoch, prompt));
     }
     headless::remember_inflight(
         &session,
@@ -979,9 +981,9 @@ pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, waitin
     let stored = prompts().lock().ok().and_then(|mut map| map.remove(id));
     let head = flight.text;
     let ids = flight.msg_ids;
-    let prompt = match stored {
-        Some(prompt) if !prompt.is_empty() => prompt,
-        _ => vec![PendingDelivery {
+    let (epoch, prompt) = match stored {
+        Some((epoch, prompt)) if !prompt.is_empty() => (epoch, prompt),
+        _ => (serial_epoch(id), vec![PendingDelivery {
             text: head,
             newline: true,
             msg_id: ids.first().cloned(),
@@ -990,8 +992,15 @@ pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, waitin
             then: VecDeque::new(),
             parked: false,
             report: false,
-        }],
+        }]),
     };
+    // They wait again, so a restart has to find them, as from when that turn
+    // began: a stop that ended it is after them.
+    if waiting {
+        for item in &prompt {
+            remember_tell_since(id, item, epoch);
+        }
+    }
     // `set_queued` takes the chat lock. The inbox is already held here, which
     // is the same order `enqueue_delivery` uses.
     if let Ok(mut map) = inbox().lock() {
@@ -4425,7 +4434,7 @@ fn start_delivery(
     let prev_asked = note_asked_while_waiting(id, from_user && waiting);
     // Before the CLI can print. A line that arrives first has to land on this
     // record, or a stop would treat an answered prompt as unheard.
-    let armed = remember_prompt(id, prompt);
+    let armed = remember_prompt(id, epoch, prompt);
     let started = deliver(id, &text, newline, &skip_rows);
     match &started {
         Ok(()) => {
@@ -6862,6 +6871,10 @@ fn note_parked(id: &str, parked: Vec<String>) {
 /// A bot-to-bot tell sitting in the inbox. The epoch is the target's at the
 /// moment it was queued, and it is not rewritten when a turn is cut off.
 fn remember_tell(id: &str, item: &PendingDelivery) {
+    remember_tell_since(id, item, serial_epoch(id));
+}
+
+fn remember_tell_since(id: &str, item: &PendingDelivery, epoch: u64) {
     if item.origin.from.is_empty() {
         return;
     }
@@ -6879,9 +6892,9 @@ fn remember_tell(id: &str, item: &PendingDelivery) {
     let Some(msg_id) = item.msg_id.clone() else {
         return;
     };
-    let epoch = serial_epoch(id);
+    let now = serial_epoch(id);
     update_waits(id, |saved| {
-        saved.epoch = saved.epoch.max(epoch);
+        saved.epoch = saved.epoch.max(now);
         if saved.tells.iter().any(|tell| tell.msg_id == msg_id) {
             return;
         }
@@ -22503,7 +22516,7 @@ exec sleep 1"#,
                     .lock()
                     .unwrap()
                     .get(&new_id)
-                    .and_then(|q| q.first().cloned())
+                    .and_then(|q| q.1.first().cloned())
                     .expect("the copy is asked");
                 assert!(
                     prompt.text.contains("duplicated from 리뷰어"),
@@ -27027,6 +27040,112 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
                 stop_turn(&worker).unwrap();
                 wait_idle(&worker);
                 part(&bots);
+            }
+        });
+    }
+
+    /// A turn is cut off before its CLI said a word, so the tell it was given
+    /// goes back to wait: a `--now`, a CLI that never answers, or one that
+    /// needs its login. Crew restarts, and the tell goes, in its place.
+    #[test]
+    fn a_tell_given_back_unheard_outlives_a_restart() {
+        paths::testing::with_home("unheard-restart", || {
+            paths::write_notifications_enabled(false);
+            for how in ["now", "no answer", "login"] {
+                let [first, worker, last, other] = ["first", "worker", "last", "other"].map(test_id);
+                for id in [&first, &last, &other] {
+                    claude_bot(id);
+                }
+                let logs = slow_bots(&[&worker]);
+                // The first two wait together and go as one prompt.
+                headless_status(&worker, AgentStatus::Working);
+                for (from, text) in [(&first, "하나 long-work"), (&last, "둘 해 주세요"), (&first, "셋 해 주세요")] {
+                    tell_agent(from, &worker, text).unwrap();
+                }
+                headless_status(&worker, AgentStatus::Idle);
+                pump_inbox(&worker);
+                eventually(Duration::from_secs(5), "the turn never started", || {
+                    heard(&logs, &worker, "하나 long-work") == 1
+                });
+                match how {
+                    "now" => tell_with(&other, &worker, "long-work 지금", true).map(|_| ()).unwrap(),
+                    "no answer" => stop_turn(&worker).unwrap(),
+                    _ => {
+                        let session = headless_of(&worker).unwrap();
+                        let flight = session.inner.lock().unwrap().in_flight.take().unwrap();
+                        wait_for_login(&worker, flight);
+                    }
+                }
+                let ids: Vec<String> = load_waits(&worker).tells.into_iter().map(|t| t.msg_id).collect();
+                assert_eq!(ids.len(), 3, "{how}: {ids:?}");
+                assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 3, "{how}: kept twice");
+
+                restart(&[&first, &worker, &last, &other]);
+                let texts = ["하나 long-work", "둘 해", "셋 해"];
+                let mut turns = turns_of(&worker, &texts);
+                turns.retain(|turn| !turn.is_empty());
+                assert_eq!(turns, [vec![texts[0], texts[2]], vec![texts[1]]], "{how}");
+                assert!(crew_lines(&first).is_empty() && crew_lines(&last).is_empty(), "{how}");
+                let _ = stop_turn(&worker);
+                wait_idle(&worker);
+                part(&[&first, &worker, &last, &other]);
+            }
+        });
+    }
+
+    /// The user stopped it before it said a word. The tell is dropped with what
+    /// waited behind it, and both senders hear.
+    #[test]
+    fn a_tell_the_user_stopped_unheard_is_dropped_by_a_restart() {
+        paths::testing::with_home("unheard-stop", || {
+            paths::write_notifications_enabled(false);
+            let [first, worker, last] = ["first", "worker", "last"].map(test_id);
+            for id in [&first, &last] {
+                claude_bot(id);
+            }
+            let logs = slow_bots(&[&worker]);
+            tell_agent(&first, &worker, "하나 long-work").unwrap();
+            eventually(Duration::from_secs(5), "the turn never started", || {
+                heard(&logs, &worker, "하나 long-work") == 1
+            });
+            tell_agent(&last, &worker, "둘 해 주세요").unwrap();
+            interrupt_turn(&worker).unwrap();
+            restart(&[&first, &worker, &last]);
+            let line = format!("{worker}에게 메시지를 전달하지 못했어요.\n봇이 멈춘 뒤 Crew가 다시 시작됐어요.");
+            for id in [&first, &last] {
+                assert_eq!(crew_lines(id), [line.clone()]);
+            }
+            assert!(turns_of(&worker, &["하나 long-work", "둘 해"]).is_empty());
+            assert!(crate::transcript::queued_rows(&worker).is_empty());
+            wait_idle(&worker);
+            part(&[&first, &worker, &last]);
+        });
+    }
+
+    /// The bot had begun to answer the tell when it was cut off. It was heard,
+    /// so it does not go again after a restart, and nobody is told it did not.
+    #[test]
+    fn a_tell_that_was_being_answered_does_not_come_back() {
+        paths::testing::with_home("heard-restart", || {
+            paths::write_notifications_enabled(false);
+            for how in ["now", "stop"] {
+                let [first, worker, other] = ["first", "worker", "other"].map(test_id);
+                for id in [&first, &other] {
+                    claude_bot(id);
+                }
+                talking_bot(&worker);
+                tell_agent(&first, &worker, "하나 long-work").unwrap();
+                on_work(&worker, 1);
+                match how {
+                    "now" => tell_with(&other, &worker, "잠깐만요", true).map(|_| ()).unwrap(),
+                    _ => interrupt_turn(&worker).unwrap(),
+                }
+                wait_idle(&worker);
+                assert!(load_waits(&worker).tells.is_empty(), "{how}");
+                restart(&[&first, &worker, &other]);
+                assert!(turns_of(&worker, &["하나 long-work"]).is_empty(), "{how}");
+                assert!(crew_lines(&first).is_empty(), "{how}");
+                part(&[&first, &worker, &other]);
             }
         });
     }
