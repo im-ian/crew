@@ -1245,8 +1245,10 @@ export function MediaPreview({
               alt={shot.alt}
               draggable={false}
               onError={() => {
-                // The original is gone: stay on the copy, and do not draw the boxes on it.
-                if (openedPath && openedPath !== shot.path) {
+                // The original we swapped in is gone: stay on the copy, and do not
+                // draw the boxes on it. A picture opened on its own address
+                // has nothing to swap back to.
+                if (shot.path && openedPath && openedPath !== shot.path) {
                   setOriginalFailed(true);
                   return;
                 }

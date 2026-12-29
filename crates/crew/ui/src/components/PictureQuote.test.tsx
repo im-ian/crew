@@ -14,12 +14,13 @@ vi.mock("../LocaleContext", () => {
   return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
 });
 vi.mock("../clipboard", () => ({ writeClipboardImage: vi.fn(), canWriteClipboardImage: () => false }));
-vi.mock("../transport", () => ({
+vi.mock("../transport", () => {
   // A `\` in the test page's image address fires error immediately, which is
   // the "picture is gone" state. The app's file bridge encodes the path.
-  fileSrc: (path: string) =>
-    path.includes("\\") ? `https://files.test/${encodeURIComponent(path)}` : `asset://localhost${encodeURI(path)}`,
-}));
+  const fileSrc = (path: string) =>
+    path.includes("\\") ? `https://files.test/${encodeURIComponent(path)}` : `asset://localhost${encodeURI(path)}`;
+  return { fileSrc, knownFileSrc: fileSrc };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -16,7 +16,10 @@ vi.mock("../LocaleContext", () => {
   return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
 });
 vi.mock("../clipboard", () => ({ writeClipboardImage: vi.fn(), canWriteClipboardImage: () => false }));
-vi.mock("../transport", () => ({ fileSrc: (path: string) => `asset://localhost${encodeURI(path)}` }));
+vi.mock("../transport", () => {
+  const fileSrc = (path: string) => `asset://localhost${encodeURI(path)}`;
+  return { fileSrc, knownFileSrc: fileSrc };
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
