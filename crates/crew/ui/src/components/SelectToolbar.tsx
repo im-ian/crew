@@ -6,11 +6,16 @@ import type { ComposerHandle } from "./Composer";
 import { BookOpen, Copy, Reply } from "../icons";
 import { useMobile } from "../mobile";
 import { paneBox, placeBar, placePhone, rangeVisible, readSelection, type SelectRead } from "../selectQuote";
+import { isTypingTarget, shortcutId } from "../shortcuts";
+import { isTypeToQuoteKey, typeToQuoteBlocked } from "../typeToQuote";
+import { isWeb } from "../web";
 
 const SCROLL_HOLD = 140;
 
 type Props = {
   composerRef: RefObject<ComposerHandle | null>;
+  /** Off until this window's setting says a typed letter quotes the selection. */
+  typeToQuote?: boolean;
 };
 
 /**
@@ -18,9 +23,11 @@ type Props = {
  * selection does not draw the thread again. The words are remembered here:
  * a phone can drop the selection the moment a button is pressed.
  */
-export function SelectToolbar({ composerRef }: Props) {
+export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
   const t = useT();
   const phone = useMobile();
+  const typeToQuoteRef = useRef(typeToQuote);
+  typeToQuoteRef.current = typeToQuote;
   const [offer, setOffer] = useState<SelectRead | null>(null);
   const [hidden, setHidden] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number; maxWidth: number } | null>(null);
@@ -93,8 +100,30 @@ export function SelectToolbar({ composerRef }: Props) {
       // A double-click selects the word after pointerup. Read it then.
       showFromSelection();
     }
+    function takeTypeToQuote(e: KeyboardEvent): boolean {
+      // The phone site has neither the switch nor this. A letter is not inserted
+      // here: focus moves during keydown so the browser and the IME type it.
+      if (!typeToQuoteRef.current || isWeb() || e.repeat) return false;
+      const cur = offerRef.current;
+      if (!cur?.reply) return false;
+      if (!isTypeToQuoteKey(e) || shortcutId(e, false)) return false;
+      if (isTypingTarget(e.target)) return false;
+      if (e.target instanceof Element && e.target.closest(".choice-card")) return false;
+      // The file pane sits beside the chat, so an open pane still quotes.
+      // A key that landed inside it stays with the file, find shortcuts included.
+      if (e.target instanceof Element && e.target.closest(".file-view")) return false;
+      if (typeToQuoteBlocked()) return false;
+      const handle = composerRef.current;
+      if (!handle) return false;
+      handle.focus();
+      handle.replyTo({ ...cur.reply, text: cur.text, partial: true }, { focus: false });
+      hide();
+      return true;
+    }
     function onKey(e: KeyboardEvent) {
-      if (!offerRef.current || e.isComposing) return;
+      if (!offerRef.current) return;
+      if (takeTypeToQuote(e)) return;
+      if (e.isComposing) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
