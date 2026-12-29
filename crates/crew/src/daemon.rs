@@ -4946,7 +4946,7 @@ fn run_text(run: &[PendingDelivery]) -> String {
             out.push_str("\n\n");
             if teammate {
                 out.push_str(&crate::protocol::system_envelope(&format!(
-                    "{} sent this later, while you were busy. Where it differs from what they sent above, it replaces that.",
+                    "{} sent this later. Where it differs from what they sent above, it replaces that.",
                     item.origin.from
                 )));
                 out.push_str("\n\n");
@@ -5311,8 +5311,9 @@ fn end_serial(agent: &str) -> VecDeque<SerialJob> {
     jobs
 }
 
-/// A tell from a bot that is still answering. If `to` is already in that bot's
-/// chain, keep the single slot (and use this text). Otherwise append it.
+/// A tell from a bot that is still answering. It goes behind what waits on
+/// that turn, another tell to `to` included: `crew tell` says "ok" to each.
+/// Only the same words again, with nothing else to `to` in between, wait once.
 /// Returns false when `epoch` is stale, so a stop that already cleared the
 /// chain does not put the tell back.
 fn defer_tell_if_epoch(
@@ -5329,27 +5330,13 @@ fn defer_tell_if_epoch(
     if board.epoch.get(anchor).copied().unwrap_or(0) != epoch {
         return false;
     }
-    if let Some(q) = board.queues.get_mut(anchor) {
-        for job in q.iter_mut() {
-            if job.to != to {
-                continue;
-            }
-            let SerialKind::Tell {
-                from: slot_from,
-                text: slot_text,
-                origin: slot_origin,
-            } = &mut job.kind;
-            *slot_from = from.to_string();
-            *slot_text = text.to_string();
-            *slot_origin = origin;
-            return true;
-        }
-    }
-    board
-        .queues
-        .entry(anchor.to_string())
-        .or_default()
-        .push_back(SerialJob {
+    let q = board.queues.entry(anchor.to_string()).or_default();
+    let repeated = q.iter().rev().find(|job| job.to == to).is_some_and(|job| {
+        let SerialKind::Tell { from: last_from, text: last, .. } = &job.kind;
+        last_from == from && last == text
+    });
+    if !repeated {
+        q.push_back(SerialJob {
             to: to.to_string(),
             kind: SerialKind::Tell {
                 from: from.to_string(),
@@ -5357,6 +5344,7 @@ fn defer_tell_if_epoch(
                 origin,
             },
         });
+    }
     true
 }
 
@@ -5424,15 +5412,29 @@ fn advance_serial(start: &str) {
 }
 
 /// What waited on a turn that is over: the tells the bot ran. Each is work it
-/// handed out, so they all start now and none waits on another.
-fn release(jobs: VecDeque<SerialJob>) {
+/// handed out, so they all start now and none waits on another. Several to one
+/// bot go together, as those that find it busy do (`next_run`).
+fn release(mut jobs: VecDeque<SerialJob>) {
     // Off the board and not yet a turn or a line in the inbox: on its way.
     // Counted until each one is through, sent or not.
     let _on_its_way: Vec<Arriving> = jobs.iter().map(|job| Arriving::new(&job.to)).collect();
     #[cfg(test)]
     daemon_tests::slow_release(&jobs);
-    for job in jobs {
-        run_chain(VecDeque::from([job]));
+    while let Some(first) = jobs.pop_front() {
+        let to = first.to.clone();
+        let (more, rest): (VecDeque<_>, VecDeque<_>) = jobs.into_iter().partition(|job| job.to == to);
+        jobs = rest;
+        // A free bot would start on the first and leave the others for a turn
+        // after it. Its start is held until all of them are in its inbox.
+        let start = if more.is_empty() { None } else { claim_start(&to) };
+        for job in std::iter::once(first).chain(more) {
+            run_chain(VecDeque::from([job]));
+        }
+        if start.is_some() {
+            drop(start);
+            // Also what waits on a turn of `to` that ended meanwhile.
+            pump_inbox(&to);
+        }
     }
 }
 
@@ -26018,7 +26020,7 @@ esac"#,
         let logs = paths::home_dir().join("logs");
         fs::create_dir_all(&logs).unwrap();
         let body = format!(
-            r#"printf '%s\n---\n' "$last" >> '{logs}'/"$CREW_AGENT_ID"
+            r#"printf '%s\n=== end of prompt\n' "$last" >> '{logs}'/"$CREW_AGENT_ID"
 case "$last" in
 *long-work*) sleep 6 ;;
 *fail-work*) sleep 1; printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}}'; exit 1 ;;
@@ -26133,6 +26135,232 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
             for id in [&lead, &worker] {
                 remove_agent(id).unwrap();
             }
+        });
+    }
+
+    /// Each prompt `id`'s stand-in CLI got, oldest first.
+    fn prompts_got(logs: &std::path::Path, id: &str) -> Vec<String> {
+        fs::read_to_string(logs.join(id))
+            .unwrap_or_default()
+            .split("\n=== end of prompt\n")
+            .filter(|p| !p.trim().is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn run_tell(from: &str, to: &str, text: &str, summary: &str) {
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let req = Request::Tell {
+            from: from.into(),
+            to: to.into(),
+            text: text.into(),
+            now: false,
+            fyi: false,
+            summary: Some(summary.into()),
+        };
+        let out = dispatch(req, &shutdown);
+        assert!(matches!(&out[..], [Event::Told { .. }]), "{out:?}");
+    }
+
+    /// A bot told the same teammate two things in one turn, with a `crew ask`
+    /// between them. Both said "ok", and only the second arrived. The free
+    /// teammate reads both in one turn, in order, and answers once.
+    #[test]
+    fn two_tells_to_one_teammate_in_a_turn_both_arrive() {
+        paths::testing::with_home("tell-both", || {
+            paths::write_notifications_enabled(false);
+            crate::transcript::set_seal_hook(on_assistant_sealed);
+            let [lead, worker] = ["lead", "worker"].map(test_id);
+            let logs = slow_bots(&[&worker]);
+            // On a turn throughout, so what comes back waits in its inbox.
+            claude_bot(&lead);
+            headless_status(&lead, AgentStatus::Working);
+            set_origin(&lead, TurnOrigin::user());
+
+            run_tell(&lead, &worker, "버튼을 고쳐 주세요", "버튼 고치기");
+            let ask = AskQuestion {
+                question: "문구도 바꿀까요?".into(),
+                options: vec!["네".into(), "아니요".into()],
+                ..AskQuestion::default()
+            };
+            let (_card, _rx) = start_ask(&lead, &[ask]).unwrap();
+            let row = crate::transcript::messages(&lead)
+                .into_iter()
+                .find(|m| m.choice.is_some())
+                .unwrap();
+            answer_choice(&lead, &row.id, vec![vec!["네".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
+            run_tell(&lead, &worker, "문구도 바꿔 주세요", "문구 바꾸기");
+            assert_eq!(lines_waiting(&worker), 2);
+            assert_eq!(task_of(&worker).as_deref(), Some("문구 바꾸기"), "the last summary stays");
+
+            turn_answered(&lead);
+            eventually(Duration::from_secs(5), "the last tell never came", || {
+                heard(&logs, &worker, "문구도 바꿔 주세요") == 1
+            });
+            wait_idle(&worker);
+            eventually(Duration::from_secs(5), "no answer came back", || {
+                !waiting_texts(&lead).is_empty()
+            });
+            std::thread::sleep(Duration::from_millis(500));
+
+            let got = prompts_got(&logs, &worker);
+            assert_eq!(got.len(), 1, "one turn for both: {got:?}");
+            let first = got[0].find("버튼을 고쳐 주세요").expect("the first tell was lost");
+            assert!(first < got[0].find("문구도 바꿔 주세요").unwrap(), "{}", got[0]);
+            assert!(got[0].contains("sent this later"), "{}", got[0]);
+            assert!(!got[0].contains("while you were busy"), "it was free: {}", got[0]);
+            let told = ["버튼을 고쳐 주세요", "문구도 바꿔 주세요"].map(|t| (MessageKind::Received, t.to_string()));
+            assert_eq!(rows_from(&worker, &lead), told);
+            assert_eq!(sent_rows(&lead, &worker), 2);
+            assert_eq!(waiting_texts(&lead).len(), 1, "one answer: {:?}", waiting_texts(&lead));
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// Two teammates told in one turn start together, though one of them was
+    /// told twice.
+    #[test]
+    fn a_teammate_told_twice_does_not_hold_up_another() {
+        paths::testing::with_home("tell-both-two", || {
+            paths::write_notifications_enabled(false);
+            let [lead, a, b] = ["lead", "a", "b"].map(test_id);
+            let logs = slow_bots(&[&a, &b]);
+            claude_bot(&lead);
+            headless_status(&lead, AgentStatus::Working);
+            set_origin(&lead, TurnOrigin::user());
+            for (to, text) in [(&a, "long-work 하나"), (&b, "리뷰해 주세요"), (&a, "그리고 둘")] {
+                tell_agent(&lead, to, text).unwrap();
+            }
+            turn_answered(&lead);
+            eventually(Duration::from_secs(3), "the other teammate waited", || {
+                heard(&logs, &b, "리뷰해 주세요") == 1
+            });
+            assert!(agent_busy(&a).unwrap(), "the first is still on its long work");
+            eventually(Duration::from_secs(3), "the first never started", || !prompts_got(&logs, &a).is_empty());
+            let got = prompts_got(&logs, &a);
+            assert!(got[0].contains("long-work 하나") && got[0].contains("그리고 둘"), "{got:?}");
+            stop_turn(&a).unwrap();
+            for id in [&a, &b] {
+                wait_idle(id);
+            }
+            part(&[&lead, &a, &b]);
+        });
+    }
+
+    /// The turn that ran two tells to one teammate is cut short: by the stop
+    /// button, a message that cuts in, or another bot's `--now`. Both go out,
+    /// once each, as one turn.
+    #[test]
+    fn two_tells_survive_the_end_of_their_turn() {
+        paths::testing::with_home("tell-both-cut", || {
+            paths::write_notifications_enabled(false);
+            for cut in ["stop", "cut in", "now"] {
+                let [lead, worker, other] = ["lead", "worker", "other"].map(test_id);
+                let logs = slow_bots(&[&lead, &worker]);
+                claude_bot(&other);
+                send_agent(&lead, "long-work 해 주세요").unwrap();
+                eventually(Duration::from_secs(3), "the turn never started", || {
+                    agent_busy(&lead).unwrap_or(false)
+                });
+                for text in ["하나 해 주세요", "둘 해 주세요"] {
+                    tell_agent(&lead, &worker, text).unwrap();
+                }
+                match cut {
+                    "stop" => stop_turn(&lead).unwrap(),
+                    "cut in" => send_user_line(&lead, "새 말", "새 말", true, false, None).map(|_| ()).unwrap(),
+                    _ => tell_with(&other, &lead, "잠깐요", true).map(|_| ()).unwrap(),
+                }
+                eventually(Duration::from_secs(5), "a tell was dropped", || {
+                    heard(&logs, &worker, "둘 해 주세요") == 1
+                });
+                for id in [&lead, &worker] {
+                    wait_idle(id);
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let got = prompts_got(&logs, &worker);
+                assert_eq!(got.len(), 1, "{cut}: {got:?}");
+                assert_eq!(heard(&logs, &worker, "하나 해 주세요"), 1, "{cut}");
+                // The answer may be on its way to `other` or `lead`.
+                for id in [&lead, &worker, &other] {
+                    wait_idle(id);
+                }
+                part(&[&lead, &worker, &other]);
+            }
+        });
+    }
+
+    /// The daemon went down in the turn that ran two tells to one teammate.
+    /// Both are kept, whether that turn is sent on or only its tells are.
+    #[test]
+    fn two_tells_survive_a_restart() {
+        paths::testing::with_home("tell-both-restart", || {
+            paths::write_notifications_enabled(false);
+            for resumes in [0, MAX_TURN_RESUMES] {
+                let [lead, worker] = ["lead", "worker"].map(test_id);
+                for id in [&lead, &worker] {
+                    claude_bot(id);
+                    headless_status(id, AgentStatus::Working);
+                }
+                set_origin(&lead, TurnOrigin::user());
+                update_waits(&lead, |saved| {
+                    saved.turn = Some(saved_turn("일해 주세요", TurnOrigin::user(), 0, resumes));
+                });
+                let texts = ["하나 해 주세요", "둘 해 주세요"];
+                for text in texts {
+                    tell_agent(&lead, &worker, text).unwrap();
+                }
+                let after = load_waits(&lead).turn.unwrap().after;
+                assert_eq!(after.iter().map(|job| job.text.as_str()).collect::<Vec<_>>(), texts);
+
+                // Memory is gone, the files stay.
+                serial_board().lock().unwrap().queues.remove(&lead);
+                take_origin(&lead);
+                let cfg = Config {
+                    agents: [&lead, &worker]
+                        .map(|id| configs().lock().unwrap().get(id).cloned().unwrap())
+                        .to_vec(),
+                };
+                stop_chats(&cfg);
+                restore_transcripts(&cfg);
+                start_waiting(&cfg);
+                if resumes == 0 {
+                    // The turn that goes on carries them, and ends.
+                    let run = next_run(&lead);
+                    assert_eq!(run.len(), 1);
+                    release(run[0].then.clone());
+                }
+                let run = next_run(&worker);
+                assert_eq!(run.len(), 2, "resumes {resumes}");
+                for (item, text) in run.iter().zip(texts) {
+                    assert!(item.text.contains(text), "{}", item.text);
+                }
+                part(&[&lead, &worker]);
+            }
+        });
+    }
+
+    /// A teammate told the bot that asked twice, then ended its turn with a
+    /// reply. The tells are the report: both lines, one turn, and no reply
+    /// after them.
+    #[test]
+    fn a_reply_after_two_tells_back_is_not_a_third_line() {
+        paths::testing::with_home("tell-both-reply", || {
+            paths::write_notifications_enabled(false);
+            let (lead, worker) = asked_pair();
+            for text in ["PR #12 올렸어요", "CI도 통과했어요"] {
+                tell_agent(&worker, &lead, text).unwrap();
+            }
+            says(&worker, "다 했어요");
+            answers(&worker);
+            let told = ["PR #12 올렸어요", "CI도 통과했어요"].map(|t| (MessageKind::Received, t.to_string()));
+            assert_eq!(rows_from(&lead, &worker), told);
+            assert_eq!(waiting_texts(&lead).len(), 2);
+            takes_waiting(&lead);
+            assert!(waiting_texts(&lead).is_empty(), "both went in one turn");
+            assert_eq!(rows_from(&lead, &worker), told);
+            assert!(take_handoffs(&lead).is_empty(), "the reply is in no later prompt");
+            assert!(load_waits(&lead).held.is_empty());
+            part(&[&lead, &worker]);
         });
     }
 
@@ -26595,8 +26823,21 @@ while IFS= read -r line; do handle "$line"; done"#,
         });
     }
 
+    /// What the board holds for `anchor`, taken off: who each goes to, and its
+    /// text.
+    fn taken(anchor: &str) -> Vec<(String, String)> {
+        take_followers(anchor)
+            .into_iter()
+            .map(|job| {
+                let SerialKind::Tell { text, .. } = job.kind;
+                (job.to, text)
+            })
+            .collect()
+    }
+
+    /// A tell takes no other's place on the board, whoever put that there.
     #[test]
-    fn a_busy_tell_keeps_its_place_in_the_chain() {
+    fn a_busy_tell_goes_behind_the_chain() {
         let anchor = test_id("serial-upgrade");
         let [a, b, c] = ["up-a", "up-b", "up-c"].map(test_id);
         queue_serial_after(
@@ -26608,21 +26849,21 @@ while IFS= read -r line; do handle "$line"; done"#,
             ]),
         );
         defer_tell(&anchor, &b, &anchor, "from the bot", None);
-        let chain: Vec<(String, String)> = take_followers(&anchor)
-            .into_iter()
-            .map(|job| {
-                let SerialKind::Tell { text, .. } = job.kind;
-                (job.to, text)
-            })
-            .collect();
-        assert_eq!(
-            chain,
-            [
-                (a, "user text".to_string()),
-                (b, "from the bot".to_string()),
-                (c, "c".to_string()),
-            ]
-        );
+        let want = [(&a, "user text"), (&b, "b"), (&c, "c"), (&b, "from the bot")];
+        assert_eq!(taken(&anchor), want.map(|(to, text)| (to.clone(), text.to_string())));
+    }
+
+    /// The same words again right away are one tell. After something else they
+    /// are news: "go", "stop", "go" ends on go.
+    #[test]
+    fn a_tell_repeated_at_once_waits_once() {
+        let anchor = test_id("serial-same");
+        let [a, b] = ["same-a", "same-b"].map(test_id);
+        for (to, text) in [(&a, "go"), (&b, "go"), (&a, "go"), (&a, "stop"), (&a, "go")] {
+            defer_tell(&anchor, to, &anchor, text, None);
+        }
+        let want = [(&a, "go"), (&b, "go"), (&a, "stop"), (&a, "go")];
+        assert_eq!(taken(&anchor), want.map(|(to, text)| (to.clone(), text.to_string())));
     }
 
     /// A turn still being started there keeps what waits on it in place.
