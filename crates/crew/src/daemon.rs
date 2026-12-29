@@ -319,8 +319,8 @@ fn pending_handoffs() -> &'static Mutex<HashMap<String, Vec<PendingHandoff>>> {
     PENDING_HANDOFFS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// A reply or a note as it waits for `peer`'s next prompt: masked now, since
-/// it may wait longer than its values are (`secrets::drop_late`).
+/// A reply as it waits for `peer`'s next prompt: masked now, since it may wait
+/// longer than its values are (`secrets::drop_late`).
 fn waiting_text(text: &str) -> String {
     crate::protocol::clip_middle(crate::secrets::redact(text).trim(), crate::protocol::HANDOFF_CLIP)
 }
@@ -372,9 +372,11 @@ fn hold_reply(peer: &str, from: &str, text: &str, progress: bool, wake: Option<T
     save_fyis(peer);
 }
 
-/// A note for `peer` to read with its next prompt (`crew tell --fyi`).
+/// A note for `peer` to read with its next prompt (`crew tell --fyi`), masked
+/// as a reply is, and whole: it says a rule or news, and its sender was told
+/// it is read.
 fn enqueue_fyi(peer: &str, from: &str, text: &str, row: Option<&str>) {
-    let text = waiting_text(text);
+    let text = crate::secrets::redact(text).trim().to_string();
     if let Ok(mut map) = pending_handoffs().lock() {
         map.entry(peer.to_string()).or_default().push(PendingHandoff {
             from: from.to_string(),
@@ -794,6 +796,8 @@ enum Gone {
     Archived,
     /// A sub bot, by whichever way, its chat kept or not.
     Cleared,
+    /// Its turn was stopped, and a restart does not send on what waited then.
+    Stopped,
 }
 
 impl Gone {
@@ -807,6 +811,8 @@ impl Gone {
             (Gone::Archived, true) => "The bot was archived.",
             (Gone::Cleared, false) => "서브 봇이 정리됐어요.",
             (Gone::Cleared, true) => "The sub bot was cleared away.",
+            (Gone::Stopped, false) => "봇이 멈춘 뒤 Crew가 다시 시작됐어요.",
+            (Gone::Stopped, true) => "The bot was stopped, and Crew restarted.",
         }
     }
 }
@@ -7148,10 +7154,11 @@ fn restore_epoch(agent: &str, epoch: u64) {
 /// Queued user lines go to the front of that bot's inbox, in transcript order.
 /// A line whose turn already spoke is not put back. Tells that were not
 /// accepted go to a separate list, with the hops they already had. A tell
-/// whose target has moved past the epoch it was created in is dropped, and so
-/// is a waiting tell the waits file no longer has.
+/// whose target has moved past the epoch it was created in is dropped, which
+/// its sender hears, and so is a waiting tell the waits file no longer has.
 fn restore_waiting(cfg: &Config) {
     let roster = &cfg.agents;
+    let mut unsent = Vec::new();
     for agent_cfg in &cfg.agents {
         let id = &agent_cfg.id;
         let saved = load_waits(id);
@@ -7234,6 +7241,12 @@ fn restore_waiting(cfg: &Config) {
             if current > meta.epoch {
                 crate::transcript::set_queued(id, &message.id, false);
                 forget_wait(id, &message.id);
+                unsent.push(Unsent {
+                    from: meta.from.clone(),
+                    to: id.clone(),
+                    name: bot_name(id),
+                    why: Gone::Stopped.why().into(),
+                });
                 continue;
             }
             tells.push_back(PendingDelivery {
@@ -7273,6 +7286,9 @@ fn restore_waiting(cfg: &Config) {
         // the file forever. The turn record is a different feature and stays.
         prune_unpaired_waits(id, &live);
     }
+    // After every bot's own notes are back: a note put in before them is saved
+    // over them. Before any turn starts, so the first one carries it.
+    undelivered(unsent);
 }
 
 /// Notes the last daemon had not handed on wait for the next prompt again.
@@ -26826,7 +26842,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             paths::write_locale("en");
             assert_eq!(line(1), "Could not deliver the message to API 조사.\nThe bot's conversation was reset.");
             assert_eq!(line(2), "Could not deliver 2 messages to API 조사.\nThe bot's conversation was reset.");
-            for gone in [Gone::Reset, Gone::Removed, Gone::Archived, Gone::Cleared] {
+            for gone in [Gone::Reset, Gone::Removed, Gone::Archived, Gone::Cleared, Gone::Stopped] {
                 assert!(gone.why().is_ascii() && gone.why().ends_with('.'));
             }
         });
@@ -26851,6 +26867,121 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             assert_eq!(sent_rows(&lead, &worker), 0);
             assert!(rows_from(&worker, &lead).is_empty() && load_waits(&worker).tells.is_empty());
             drop(closing);
+            part(&[&lead, &worker]);
+        });
+    }
+
+    /// The daemon goes down and the next one reads its files. No turn starts.
+    fn restart(bots: &[&String]) {
+        for id in bots {
+            pending_handoffs().lock().unwrap().remove(*id);
+            clear_inbox(id);
+            take_origin(id);
+            restore_epoch(id, 0);
+        }
+        let cfg = Config {
+            agents: bots.iter().map(|id| configs().lock().unwrap().get(*id).cloned().unwrap()).collect(),
+        };
+        stop_chats(&cfg);
+        restore_transcripts(&cfg);
+    }
+
+    /// Tells wait for a bot whose turn is stopped, or cut into by the user, and
+    /// Crew restarts before they start. They do not come back. The bots that
+    /// sent them hear of it once, whichever of them the start reads first, and
+    /// keep the notes that waited for them.
+    #[test]
+    fn tells_a_restart_does_not_bring_back_are_said() {
+        paths::testing::with_home("tell-stop-restart", || {
+            paths::write_notifications_enabled(false);
+            for how in ["stop", "cut in"] {
+                let [first, worker, last, gone] = ["first", "worker", "last", "gone"].map(test_id);
+                for id in [&first, &last, &gone] {
+                    claude_bot(id);
+                }
+                talking_bot(&worker);
+                on_long_work(&worker);
+                for (from, text) in [(&first, "하나"), (&last, "셋"), (&first, "둘"), (&gone, "넷")] {
+                    tell_agent(from, &worker, text).unwrap();
+                }
+                remove_agent(&gone).unwrap();
+                for id in [&first, &last] {
+                    enqueue_fyi(id, "someone", "먼저 있던 메모", None);
+                }
+                if how == "stop" {
+                    // As the stop button, with the tells kept from starting.
+                    clear_serial_after(&worker);
+                } else {
+                    send_user_line(&worker, "long-work 새로", "long-work 새로", true, false, None).unwrap();
+                    eventually(Duration::from_secs(5), "the user's line never started", || {
+                        crate::transcript::messages(&worker).iter().filter(|m| m.text == "시작할게요").count() == 2
+                    });
+                }
+                assert_eq!(load_waits(&worker).tells.len(), 4, "{how}: they still wait");
+                headless_status(&worker, AgentStatus::Working);
+
+                restart(&[&first, &worker, &last]);
+                assert!(recovered_tells().lock().unwrap().get(&worker).is_none(), "{how}: sent after all");
+                let why = "봇이 멈춘 뒤 Crew가 다시 시작됐어요.";
+                let want = [
+                    (&first, format!("{worker}에게 보낸 메시지 2개가 전달되지 않았어요.\n{why}")),
+                    (&last, format!("{worker}에게 메시지를 전달하지 못했어요.\n{why}")),
+                ];
+                let lines = |id: &str| -> Vec<String> {
+                    crate::transcript::messages(id).into_iter().filter(|m| m.from == "crew").map(|m| m.text).collect()
+                };
+                for (id, line) in &want {
+                    assert_eq!(lines(id), [line.clone()], "{how}");
+                    assert!(waiting_texts(id).is_empty() && !agent_busy(id).unwrap(), "{how}: a turn started");
+                }
+
+                // Again, before either had a turn.
+                restart(&[&first, &worker, &last]);
+                for (id, line) in &want {
+                    assert_eq!(lines(id), [line.clone()], "{how}: said twice");
+                    let prompt = flush_handoffs(id, "다음 말");
+                    assert_eq!(prompt.matches(line.as_str()).count(), 1, "{how}: {prompt}");
+                    assert!(prompt.contains("먼저 있던 메모"), "{how}: {prompt}");
+                }
+                stop_turn(&worker).unwrap();
+                wait_idle(&worker);
+                part(&[&first, &worker, &last]);
+            }
+        });
+    }
+
+    /// A note says a rule, and a rule with its middle cut out is another rule.
+    /// It is read whole, beside others and after a restart. A reply is still
+    /// cut.
+    #[test]
+    fn a_long_note_is_read_whole() {
+        paths::testing::with_home("long-note", || {
+            paths::write_notifications_enabled(false);
+            let [lead, worker] = ["lead", "worker"].map(test_id);
+            for id in [&lead, &worker] {
+                claude_bot(id);
+            }
+            let long = |mark: &str| {
+                let lines: Vec<String> = (0..700).map(|i| format!("{mark} 규칙 {i}번이에요.")).collect();
+                lines.join("\n")
+            };
+            let (one, two, crews) = (long("하나"), long("둘"), long("셋"));
+            assert!(one.chars().count() > 2 * crate::protocol::HANDOFF_CLIP);
+            for restarted in [false, true] {
+                tell_fyi(&lead, &worker, &one).unwrap();
+                tell_fyi(&lead, &worker, &two).unwrap();
+                enqueue_fyi(&worker, "crew", &crews, None);
+                enqueue_handoff(&worker, &lead, &long("답"), None);
+                if restarted {
+                    restart(&[&lead, &worker]);
+                }
+                let prompt = flush_handoffs(&worker, "다음 말");
+                for note in [&one, &two, &crews] {
+                    assert!(prompt.contains(note.as_str()), "a note was cut, restarted: {restarted}");
+                }
+                assert!(!prompt.contains(&long("답")), "a reply is cut as before");
+                assert_eq!(prompt.contains("\n…\n"), !restarted, "only the reply, which a restart drops");
+            }
             part(&[&lead, &worker]);
         });
     }
