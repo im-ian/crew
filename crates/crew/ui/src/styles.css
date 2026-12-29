@@ -3500,10 +3500,11 @@ button.channel-who:hover {
   line-height: 20px;
   white-space: nowrap;
 }
+/* Above the picture, clear of it. A negative margin let the picture cover the pill. */
 .region-count.is-above {
   display: block;
   width: fit-content;
-  margin: 0 var(--space-4) -4px auto;
+  margin: 0 0 var(--space-6) auto;
 }
 .region-count.is-corner {
   position: absolute;
@@ -3519,15 +3520,20 @@ button.channel-who:hover {
   column-gap: var(--space-8);
   align-items: start;
 }
-.region-note-thumb {
+/* Beats `.md img` (18px radius, height auto), which turned this into a squashed pill.
+   The radius is the 28px chip thumbnail's. Cover keeps the picture's shape. */
+.bubble.md img.region-note-thumb {
   grid-row: 1 / span 2;
   grid-column: 1;
   display: block;
   width: 28px;
   height: 20px;
+  max-width: 28px;
+  max-height: 20px;
+  margin-top: 1px;
   object-fit: cover;
   border-radius: 5px;
-  margin-top: 1px;
+  vertical-align: top;
 }
 .region-note-group:has(.region-note-thumb) :is(ol, .region-fold) { grid-column: 2; }
 .bubble.md .region-notes ol {
