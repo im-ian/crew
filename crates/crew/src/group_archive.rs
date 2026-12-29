@@ -12,10 +12,11 @@
 //!
 //! Not `$CREW_HOME/archive`, which holds the chats a user cleared.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::config::AgentConfig;
 use crate::groups::SidebarGroup;
@@ -53,6 +54,80 @@ pub struct Solo {
     /// It led that group.
     #[serde(default)]
     pub led: bool,
+    /// Set when Crew cleared a sub bot into this file, instead of the user
+    /// archiving it. Absent: the user archived it, and it has no deadline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub: Option<SubMark>,
+}
+
+/// A sub bot Crew cleared away. The user can bring it back until `purge_at`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubPark {
+    pub made_by: String,
+    /// The maker's name then, for the list after the maker is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker_name: Option<String>,
+    #[serde(default)]
+    pub made_at: u64,
+    #[serde(default)]
+    pub idle_min: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// Unix milliseconds. After this the entry and the bot's files go.
+    pub purge_at: i64,
+    /// Why it was cleared: `idle`, `maker gone`, `removed by lead`, and so on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// Fields a later Crew wrote, kept as they are.
+    #[serde(flatten)]
+    pub rest: BTreeMap<String, serde_json::Value>,
+}
+
+/// The mark on a solo entry. A shape this Crew cannot read is kept as it was
+/// and never purged: a missing `made_by` or `purge_at` is not a deadline.
+#[derive(Debug, Clone)]
+pub enum SubMark {
+    Park(SubPark),
+    Raw(serde_json::Value),
+}
+
+impl SubMark {
+    /// The mark, when it says who made the bot and when it goes.
+    pub fn park(&self) -> Option<&SubPark> {
+        match self {
+            SubMark::Park(park) => Some(park),
+            SubMark::Raw(_) => None,
+        }
+    }
+}
+
+impl Serialize for SubMark {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            SubMark::Park(park) => park.serialize(serializer),
+            SubMark::Raw(value) => value.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SubMark {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(match readable_park(&value) {
+            Some(park) => SubMark::Park(park),
+            None => SubMark::Raw(value),
+        })
+    }
+}
+
+/// `made_by` as text and `purge_at` as a whole number, or it is not a deadline.
+fn readable_park(value: &serde_json::Value) -> Option<SubPark> {
+    let obj = value.as_object()?;
+    let made_by = obj.get("made_by")?.as_str()?;
+    if made_by.is_empty() || !obj.get("purge_at")?.is_i64() {
+        return None;
+    }
+    serde_json::from_value(value.clone()).ok()
 }
 
 impl ArchivedGroup {
@@ -74,6 +149,11 @@ impl ArchivedGroup {
     /// The entry of bot `id` put away on its own.
     pub fn is_bot(&self, id: &str) -> bool {
         self.solo.is_some() && self.bots.iter().any(|b| b.id == id)
+    }
+
+    /// A sub bot Crew cleared away, when the mark can be read.
+    pub fn cleared(&self) -> Option<&SubPark> {
+        self.solo.as_ref().and_then(|solo| solo.sub.as_ref()).and_then(|mark| mark.park())
     }
 }
 
@@ -109,6 +189,35 @@ pub fn load() -> Vec<ArchivedGroup> {
 /// read: then nobody can say which bots are gone.
 pub fn parked_ids() -> Option<std::collections::HashSet<String>> {
     Some(try_load()?.into_iter().flat_map(|g| g.bots.into_iter().map(|b| b.id)).collect())
+}
+
+/// Cleared sub bots whose mark can be read. None when the file cannot be read:
+/// then none of them is purged and none of their lines is dropped.
+pub fn cleared_sub_ids() -> Option<std::collections::HashSet<String>> {
+    Some(
+        try_load()?
+            .into_iter()
+            .filter(|g| g.cleared().is_some())
+            .flat_map(|g| g.bots.into_iter().map(|b| b.id))
+            .collect(),
+    )
+}
+
+/// Bots whose worktrees stay. A cleared sub bot with a readable mark does not:
+/// its worktree follows the usual reclaim. A user archive, a group, and a mark
+/// that cannot be read stay. None when the file cannot be read.
+pub fn worktrees_kept() -> Option<std::collections::HashSet<String>> {
+    let list = try_load()?;
+    let mut keep = std::collections::HashSet::new();
+    for group in list {
+        if group.cleared().is_some() {
+            continue;
+        }
+        for bot in group.bots {
+            keep.insert(bot.id);
+        }
+    }
+    Some(keep)
 }
 
 pub fn save(list: &[ArchivedGroup]) -> anyhow::Result<()> {
@@ -175,6 +284,19 @@ pub struct ArchivedInfo {
     pub solo: bool,
     /// The name of the group a `solo` bot was in.
     pub from: Option<String>,
+    /// Crew cleared this sub bot. The user archived everything else.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cleared: bool,
+    /// When a cleared sub bot is deleted for good. Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purge_at: Option<i64>,
+    /// Who made a cleared sub bot, by name, or by id when the name is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub fn infos() -> Vec<ArchivedInfo> {
@@ -185,11 +307,17 @@ pub fn infos() -> Vec<ArchivedInfo> {
 
 fn info_of(g: &ArchivedGroup) -> ArchivedInfo {
     let solo = g.solo.as_ref().and_then(|s| g.bots.first().map(|b| (s, b)));
+    let cleared = g.cleared();
     ArchivedInfo {
         id: solo.map_or_else(|| g.group.id.clone(), |(_, b)| b.id.clone()),
         name: solo.map_or_else(|| g.group.name.clone(), |(_, b)| b.display_name().to_string()),
         solo: g.solo.is_some(),
         from: solo.and_then(|(s, _)| s.from_name.clone()),
+        cleared: cleared.is_some(),
+        purge_at: cleared.map(|park| park.purge_at),
+        maker: cleared.map(|park| {
+            park.maker_name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| park.made_by.clone())
+        }),
         archived_at: g.archived_at,
         slot: g.slot,
         bots: g
@@ -333,7 +461,7 @@ mod tests {
     #[test]
     fn one_bot_is_listed_as_itself_with_the_group_it_was_in() {
         with_home("garchive-solo", || {
-            let solo = Solo { from: Some("g1".into()), from_name: Some("Destia".into()), led: false };
+            let solo = Solo { from: Some("g1".into()), from_name: Some("Destia".into()), led: false, sub: None };
             save(&[ArchivedGroup::of_bot(bot("a", 1), solo, Some(2), 7)]).unwrap();
             let listed = &infos()[0];
             assert_eq!((listed.id.as_str(), listed.name.as_str(), listed.solo), ("a", "A", true));
@@ -347,6 +475,55 @@ mod tests {
         with_home("garchive-broken", || {
             fs::write(store_path(), "{nope").unwrap();
             assert!(load().is_empty());
+            assert!(worktrees_kept().is_none());
+            assert!(cleared_sub_ids().is_none());
+        });
+    }
+
+    #[test]
+    fn a_cleared_sub_mark_round_trips_and_a_bad_one_is_not_a_deadline() {
+        with_home("garchive-sub", || {
+            let park = SubPark {
+                made_by: "lead".into(),
+                maker_name: Some("설계자".into()),
+                made_at: 4,
+                idle_min: 30,
+                task: Some("docs".into()),
+                purge_at: 9,
+                reason: "idle".into(),
+                rest: BTreeMap::new(),
+            };
+            let solo = Solo {
+                from: Some("g1".into()),
+                from_name: Some("Destia".into()),
+                led: false,
+                sub: Some(SubMark::Park(park)),
+            };
+            save(&[ArchivedGroup::of_bot(bot("a", 0), solo, None, 1)]).unwrap();
+            let back = load();
+            let cleared = back[0].cleared().unwrap();
+            assert_eq!(cleared.made_by, "lead");
+            assert_eq!(cleared.purge_at, 9);
+            assert_eq!(cleared.reason, "idle");
+            let listed = &infos()[0];
+            assert!(listed.cleared);
+            assert_eq!(listed.purge_at, Some(9));
+            assert_eq!(listed.maker.as_deref(), Some("설계자"));
+            assert!(worktrees_kept().unwrap().is_empty(), "a readable cleared sub is reclaimed");
+            assert!(cleared_sub_ids().unwrap().contains("a"));
+
+            fs::write(
+                store_path(),
+                r#"[{"group":{"id":"bot:b","name":"B","items":["agent:b"]},"bots":[{"id":"b","name":"B","cmd":["sh"]}],"archived_at":2,"solo":{"sub":{"made_by":1,"later":true}}}]"#,
+            )
+            .unwrap();
+            let raw = load();
+            assert!(raw[0].cleared().is_none(), "a mark without a deadline is not cleared");
+            assert!(!infos()[0].cleared);
+            assert!(worktrees_kept().unwrap().contains("b"));
+            save(&raw).unwrap();
+            let kept = fs::read_to_string(store_path()).unwrap();
+            assert!(kept.contains("\"later\": true"), "an unreadable mark is written back as it was");
         });
     }
 }

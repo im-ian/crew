@@ -7802,11 +7802,12 @@ fn busy_agent_ids() -> Option<HashSet<String>> {
     )
 }
 
-/// The bots whose worktrees are not reclaimed now: the busy ones and the
-/// archived ones, which are off the roster but not gone. None, and nothing is
-/// reclaimed, when the archive cannot be read.
+/// The bots whose worktrees are not reclaimed now: the busy ones, and archived
+/// groups and bots the user put away. A cleared sub bot is not among them, so
+/// a worktree that can be rebuilt goes and one with uncommitted changes stays.
+/// None, and nothing is reclaimed, when the archive cannot be read.
 fn worktrees_left_alone(mut busy: HashSet<String>) -> Option<HashSet<String>> {
-    busy.extend(crate::group_archive::parked_ids()?);
+    busy.extend(crate::group_archive::worktrees_kept()?);
     Some(busy)
 }
 
@@ -10765,9 +10766,14 @@ fn remove_marked(
     }
     // Read while it is still a sub bot in its group.
     let audience = subs::roster_audience(id);
-    // A sub bot's chat is kept first when its maker keeps them. One that
-    // cannot be kept stops the removal here, with nothing gone.
-    let kept = subs::keep_chat(id, why, sub)?;
+    let line = sub.clone().or_else(|| crate::perms::sub_of(&crate::perms::load(), id).cloned());
+    // Kept: parked, with the chat where it is. The record is written first.
+    // One that cannot be written stops here, with nothing gone.
+    if line.as_ref().is_some_and(|sub| subs::keeps_chats(sub)) {
+        park_cleared_sub(id, &line.unwrap(), why, audience.as_ref())?;
+        return Ok(());
+    }
+    let kept = line.as_ref().map(|sub| subs::kept_note(id, sub, false));
     let session = {
         let mut map = agents().lock().expect("agents mutex");
         map.remove(id)
@@ -10951,7 +10957,13 @@ fn park_agent(id: &str) {
     drop_waits(id);
     clear_agent_context(id, false);
     if let Some(session) = session {
-        session.kill();
+        // `kill` on a headless CLI deletes the session file. A parked bot
+        // comes back on the session it left, so the process stops and the
+        // file stays.
+        match session {
+            LiveAgent::Headless(s) => crate::headless::halt(&s),
+            other => other.kill(),
+        }
     }
     crate::transcript::unload_agent(id);
     forget_auto_approve(id);
@@ -11087,6 +11099,117 @@ fn purge_parked(id: &str) {
     crate::skills::forget_maker(id);
 }
 
+/// Secrets and account picks a parked sub bot must not keep. The same call a
+/// removal makes. Bringing the bot back does not put them back.
+fn revoke_parked_secrets(id: &str) {
+    let _ = crate::secrets::with_store(|store, vault| {
+        store.forget_bot(id, vault);
+        Ok(())
+    });
+    drop_picks(crate::account_pick::forget_bot(id));
+}
+
+/// The bot is already out of the daemon and its cleared record is in. Drop
+/// the sub line and the secrets a crash may have left.
+fn finish_parked_sub(id: &str) {
+    revoke_parked_secrets(id);
+    crate::perms::forget(id);
+}
+
+/// A park that saved the record and died before the sub line went. The line
+/// stays otherwise, because a parked id still counts as here.
+fn sweep_parked_sub_lines() {
+    let Some(ids) = crate::group_archive::cleared_sub_ids() else { return };
+    let book = crate::perms::load();
+    let stale: Vec<String> = book
+        .iter()
+        .filter(|(id, entry)| entry.sub.is_some() && !known_agent(id) && ids.contains(id.as_str()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in stale {
+        finish_parked_sub(&id);
+    }
+}
+
+fn forget_from_groups(id: &str) {
+    let _file = crate::groups::hold_file();
+    let mut groups = match crate::groups::load_from(&paths::groups_path()) {
+        Ok(groups) => groups,
+        Err(err) => {
+            eprintln!("[crew] groups.json, {id} not taken out: {err:#}");
+            return;
+        }
+    };
+    if crate::groups::forget_member(&mut groups, id) {
+        if let Err(err) = crate::groups::save(&groups) {
+            eprintln!("[crew] groups.json, {id} not taken out: {err:#}");
+        }
+    }
+}
+
+/// A cleared sub bot is parked, not deleted, when its maker keeps chats.
+/// The record is written first. Session, chat, memory, face and pins stay.
+/// Secrets go at once. A record that cannot be written leaves the bot as it is.
+fn park_cleared_sub(
+    id: &str,
+    sub: &crate::perms::Sub,
+    why: subs::Why,
+    audience: Option<&HashSet<String>>,
+) -> anyhow::Result<()> {
+    use crate::group_archive::{ArchivedGroup, Solo, SubMark, SubPark};
+    let _archive = crate::group_archive::changing();
+    let _rows = crate::retention::hold();
+    crate::retention::forget(&[id.to_string()]);
+    let mut archived = crate::group_archive::try_load().context("archived-groups.json cannot be read")?;
+    if !archived.iter().any(|group| group.is_bot(id) && group.cleared().is_some()) {
+        if archived.iter().any(|group| group.is_bot(id)) {
+            anyhow::bail!("archived-groups.json already holds {id}");
+        }
+        let cfg = agent_config(id).with_context(|| format!("unknown agent {id}"))?;
+        let groups = crate::groups::load().unwrap_or_default();
+        let group = crate::groups::group_of(&groups, id);
+        let maker_name = agent_config(&sub.made_by)
+            .map(|cfg| cfg.display_name().to_string())
+            .filter(|name| !name.is_empty())
+            .or_else(|| sub.maker_name.clone());
+        let now = unix_ms();
+        let days = i64::try_from(crate::storage::SUB_ARCHIVE_DAYS).unwrap_or(30);
+        let solo = Solo {
+            from: group.map(|folder| folder.id.clone()),
+            from_name: group.map(|folder| folder.name.clone()),
+            led: false,
+            sub: Some(SubMark::Park(SubPark {
+                made_by: sub.made_by.clone(),
+                maker_name,
+                made_at: sub.made_at,
+                idle_min: sub.idle_min,
+                task: sub.task.as_deref().map(|task| crate::secrets::redact(task).into_owned()),
+                purge_at: now.saturating_add(days.saturating_mul(86_400_000)),
+                reason: why.as_str().to_string(),
+                rest: Default::default(),
+            })),
+        };
+        let at = group.and_then(|folder| folder.items.iter().position(|key| key.strip_prefix("agent:") == Some(id)));
+        archived.push(ArchivedGroup::of_bot(cfg, solo, at, now));
+        crate::group_archive::save(&archived)?;
+    }
+    if !known_agent(id) {
+        finish_parked_sub(id);
+        let _ = save_state();
+        forget_from_groups(id);
+        return Ok(());
+    }
+    revoke_parked_secrets(id);
+    park_agent(id);
+    crate::held::forget(id);
+    crate::perms::forget(id);
+    save_state()?;
+    forget_from_groups(id);
+    subs::kept_note(id, sub, true).say();
+    inject_roster_update_to(None, audience);
+    Ok(())
+}
+
 /// Put one bot away the way `archive_group` puts a group's bots away, keeping
 /// where it sat. `slot`: where the window had a bot in no group, among the
 /// sidebar's groups and loose bots; a loose bot nobody moved is not on disk.
@@ -11127,6 +11250,7 @@ fn archive_bot(id: &str, stop: bool, slot: Option<usize>) -> anyhow::Result<serd
         from: group.map(|g| g.id.clone()),
         from_name: group.map(|g| g.name.clone()),
         led: group.is_some_and(|g| g.lead.as_deref() == Some(id)),
+        sub: None,
     };
     let at = match group {
         Some(g) => g.items.iter().position(|key| key.strip_prefix("agent:") == Some(id)),
@@ -11176,24 +11300,71 @@ fn restore_bot(id: &str) -> anyhow::Result<serde_json::Value> {
     }
     let held = archived[at].clone();
     let solo = held.solo.clone().unwrap_or_default();
+    let park = solo.sub.as_ref().and_then(|mark| mark.park().cloned());
+    // Back as that maker's sub bot only while the maker is still a lead.
+    // Otherwise the next tick would clear it again. Secrets stay revoked.
+    let as_sub = park.as_ref().is_some_and(|park| {
+        let groups = crate::groups::load().unwrap_or_default();
+        known_agent(&park.made_by) && crate::perms::is_lead(&groups, &park.made_by)
+    });
+    if let Some(park) = park.as_ref().filter(|_| as_sub) {
+        let made_by = park.made_by.clone();
+        let made_at = park.made_at;
+        let task = park.task.clone();
+        let maker_name = park.maker_name.clone();
+        let now = unix_ms().max(0) as u64;
+        crate::perms::update(|book| {
+            let idle_min = crate::perms::sub_idle_of(book, &made_by);
+            book.entry(id.to_string()).or_default().sub = Some(crate::perms::Sub {
+                made_by,
+                made_at,
+                task,
+                idle_min,
+                maker_gone: false,
+                idle_from: now,
+                archive: None,
+                maker_name,
+                rest: Default::default(),
+            });
+        })?;
+    }
     unpark(&held.bots);
     save_state()?;
     let (group, slot) = {
         let _file = crate::groups::hold_file();
         let mut groups = crate::groups::load_from(&paths::groups_path())?;
-        crate::groups::place_back(&mut groups, id, solo.from.as_deref(), held.slot);
-        let group = crate::groups::group_of(&groups, id).map(|g| g.id.clone());
-        // It leads again when nobody took over.
-        if let Some(led) = groups.iter_mut().find(|g| solo.led && Some(&g.id) == group.as_ref()) {
-            if led.lead.is_none() {
-                led.lead = Some(id.to_string());
-                crate::groups::lead_first(led, id);
+        if as_sub {
+            let maker = park.as_ref().map(|park| park.made_by.as_str()).unwrap_or("");
+            let dest = groups
+                .iter()
+                .find(|group| group.lead.as_deref() == Some(maker) && crate::groups::holds(group, maker))
+                .map(|group| group.id.clone());
+            crate::groups::place_back(&mut groups, id, dest.as_deref(), None);
+            crate::groups::save(&groups)?;
+            let slot = dest.as_ref().and_then(|gid| {
+                groups.iter().find(|group| &group.id == gid).and_then(|group| {
+                    group.items.iter().position(|key| key.strip_prefix("agent:") == Some(id))
+                })
+            });
+            (dest, slot)
+        } else {
+            if park.is_some() {
+                crate::perms::forget(id);
             }
+            crate::groups::place_back(&mut groups, id, solo.from.as_deref(), held.slot);
+            let group = crate::groups::group_of(&groups, id).map(|folder| folder.id.clone());
+            // It leads again when nobody took over.
+            if let Some(led) = groups.iter_mut().find(|folder| solo.led && Some(&folder.id) == group.as_ref()) {
+                if led.lead.is_none() {
+                    led.lead = Some(id.to_string());
+                    crate::groups::lead_first(led, id);
+                }
+            }
+            crate::groups::save(&groups)?;
+            // A place in a group that is gone says nothing about the sidebar.
+            let slot = held.slot.filter(|_| group == solo.from);
+            (group, slot)
         }
-        crate::groups::save(&groups)?;
-        // A place in a group that is gone says nothing about the sidebar.
-        let slot = held.slot.filter(|_| group == solo.from);
-        (group, slot)
     };
     archived.remove(at);
     crate::group_archive::save(&archived)?;

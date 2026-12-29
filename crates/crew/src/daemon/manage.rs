@@ -769,10 +769,12 @@ pub(super) fn mark_made(
     perms::update(|book| {
         let before = book.get(id).cloned();
         let idle_min = perms::sub_idle_of(book, me);
+        let maker_name = super::agent_config(me).map(|cfg| cfg.display_name().to_string()).filter(|name| !name.is_empty());
         let entry = book.entry(id.to_string()).or_default();
         entry.sub = Some(Sub {
             task,
             idle_min,
+            maker_name,
             ..Sub::new(me, now_ms_u64())
         });
         // A new bot: whatever a line of the same id held before is gone.

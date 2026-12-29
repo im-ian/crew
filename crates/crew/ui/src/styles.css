@@ -563,6 +563,13 @@ html.peek-resizing * {
 .archived-face { width: 16px; height: 16px; margin-right: -3px; }
 .archived-more { margin-left: var(--space-6); }
 .archived-from { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.archived-subs { list-style: none; }
+.archived-subhead { padding-left: var(--space-8); }
+.archived-sublist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
 .archived-acts { display: flex; gap: var(--space-4); }
 .archived-acts .ghost.sm { padding: 3px 8px; font-size: var(--text-xs); }
 .ghost.danger-text { color: var(--blocked); }
