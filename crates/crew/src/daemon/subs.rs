@@ -13,8 +13,10 @@
 //! sub bot hears only those). What was said and when lives in memory: after
 //! a restart the maker is told again before anything goes.
 //!
-//! A sub bot that has rested 30 minutes also drops its resident CLI. The bot,
-//! its chat, its memory, its session and this clock stay, and the next message
+//! A sub bot that has rested 30 minutes also drops its resident CLI, and only
+//! when that process is up: the full busy check runs then, not on every tick.
+//! Owed work keeps the process. The bot, its chat, its memory, its session and
+//! this clock stay. The next message waits for that process to exit, then
 //! starts the same session. The chat gets no line for that. A bot that is not
 //! a sub bot keeps its process.
 
@@ -394,9 +396,11 @@ fn process_rested(busy: bool, active_at: u64, now: u64) -> bool {
     !busy && now.saturating_sub(active_at) >= PROCESS_REST_MS
 }
 
-/// Close `id`'s resident CLI when it is idle. A turn that started since the
-/// tick looked keeps the process: `release_idle` checks again under the
-/// session lock. No chat line.
+/// Close `id`'s resident CLI when it is idle. A live process is the cheap
+/// check. The full busy look, a removal already under way, and owed work run
+/// only then, just before the close. A turn that started since the tick
+/// looked keeps the process: `release_idle` checks again under the session
+/// lock. No chat line.
 fn release_resting_cli(id: &str) {
     let Some(session) = super::agents().lock().ok().and_then(|map| match map.get(id) {
         Some(super::LiveAgent::Headless(session)) => Some(std::sync::Arc::clone(session)),
@@ -404,6 +408,13 @@ fn release_resting_cli(id: &str) {
     }) else {
         return;
     };
+    let has_live = crate::headless::has_resident_cli(&session);
+    if !has_live {
+        return;
+    }
+    if is_closing(id) || busy(id) || crate::owed_work::remains(id) {
+        return;
+    }
     crate::headless::release_idle(&session);
 }
 
@@ -701,6 +712,90 @@ mod tests {
         assert!(!process_rested(true, T, T + PROCESS_REST_MS));
         assert!(!process_rested(false, T, T.saturating_sub(1)));
     }
+
+    /// `working()` does not see a teammate being waited on, a held line, or
+    /// owed work. After 30 minutes those still keep the resident process.
+    /// With none of them, the same tick closes it and leaves the bot.
+    #[cfg(unix)]
+    #[test]
+    fn a_resting_sub_bot_keeps_its_process_while_something_waits() {
+        paths::testing::with_home("subs-park-busy", || {
+            let (lead, kid, mate) = (test_id("lead"), test_id("kid"), test_id("mate"));
+            for id in [&lead, &kid, &mate] {
+                fake_bot(id, "");
+                wait_idle(id);
+            }
+            crate::groups::save(&[group("g1", &[&lead, &kid, &mate], Some(&lead))]).unwrap();
+            make_sub(&lead, &kid, 0);
+            let session = match agents().lock().unwrap().get(&kid).cloned() {
+                Some(super::LiveAgent::Headless(session)) => session,
+                _ => panic!("headless"),
+            };
+            let pid = crate::headless::plant_idle_sleep(&session);
+            let _stop = Planted(std::sync::Arc::clone(&session));
+            let tick = now_ms_u64() + PROCESS_REST_MS + 1_000;
+
+            super::set_origin(
+                &mate,
+                crate::targeting::TurnOrigin {
+                    from: kid.clone(),
+                    reply_agent: Some(kid.clone()),
+                    ..crate::targeting::TurnOrigin::default()
+                },
+            );
+            assert!(busy(&kid) && !working(&kid), "a teammate it waits on");
+            tick_at(tick);
+            assert!(!crate::sys::proc::has_exited(pid), "waiting on a teammate");
+            assert!(crate::headless::has_resident_cli(&session));
+            super::take_origin(&mate);
+
+            crate::held::add(&kid, "나중에", None, Vec::new());
+            assert!(busy(&kid) && !working(&kid), "a held line");
+            tick_at(tick);
+            assert!(!crate::sys::proc::has_exited(pid), "a held line");
+            crate::held::forget(&kid);
+
+            crate::owed_work::started(
+                &kid,
+                crate::owed_work::Habit {
+                    grace: Duration::from_secs(2),
+                    waits_for_idle: false,
+                    lists_all: false,
+                },
+                "task-1",
+                "report the diff",
+            );
+            assert!(crate::owed_work::remains(&kid));
+            assert!(!busy(&kid) && !working(&kid), "owed work is outside working()");
+            tick_at(tick);
+            assert!(!crate::sys::proc::has_exited(pid), "owed work");
+            crate::owed_work::forget(&kid);
+
+            assert!(!busy(&kid) && !crate::owed_work::remains(&kid));
+            tick_at(tick);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !crate::sys::proc::has_exited(pid) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(crate::sys::proc::has_exited(pid), "an idle process goes");
+            assert!(!crate::headless::has_resident_cli(&session));
+            assert!(known_agent(&kid), "the bot stays");
+            for id in [&lead, &kid, &mate] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
+    #[cfg(unix)]
+    struct Planted(std::sync::Arc<crate::headless::HeadlessSession>);
+
+    #[cfg(unix)]
+    impl Drop for Planted {
+        fn drop(&mut self) {
+            crate::headless::stop_planted(&self.0);
+        }
+    }
+
     const T: u64 = 1_000 * 24 * 60 * MIN;
     /// Far past a day, where a life of 24 hours used to end a bot.
     const LONG: u64 = 40 * 24 * 60 * MIN;

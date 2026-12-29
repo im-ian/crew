@@ -335,6 +335,13 @@ pub fn told(bot: &str, to: &str) {
     });
 }
 
+/// True when `bot` still has work its process is doing, or a report it owes.
+/// Closing that process would drop it, and the next process does not know it.
+/// A task already let go (`quiet`, and not running) does not count.
+pub fn remains(bot: &str) -> bool {
+    with(bot, |work| work.tasks.iter().any(|task| !task.over() || !task.quiet)).unwrap_or(false)
+}
+
 /// The process is gone, and what it ran with it. True when `due` should be
 /// asked after the grace: the next process reads the same session, so what had
 /// ended can still be reported.

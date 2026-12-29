@@ -15,10 +15,10 @@
 //! CLI's own: the task list, a subagent's notes, and the reply Claude or grok
 //! starts by itself once a task ends, which becomes a turn of its own.
 //!
-//! A sub bot that has rested 30 minutes with nothing running drops this
-//! process (`release_idle`). The session stays, and the next message starts
-//! the same session again. Nothing is written to the chat. Any other bot
-//! keeps its process.
+//! A sub bot that has rested 30 minutes with nothing running, and nothing
+//! owed, drops this process (`release_idle`). The session stays. The next
+//! message waits until that process has exited, then starts the same session
+//! again. Nothing is written to the chat. Any other bot keeps its process.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -39,8 +39,8 @@ use super::{
     is_claude_turn_start, is_stale, is_turn_end, keep_background, kill_all, listed_subagent_end,
     note_claude_background, note_sealed_grok_child, note_stdout, note_stopped_line,
     push_subagent_note, release_sealed_if_idle, settle_grok_reply, show_compacts, stream_line,
-    strip_tui_noise, CliKind, CompactingGuard, HeadlessInner, HeadlessSession, ParseState,
-    SubagentNote, TurnOutcome,
+    strip_tui_noise, CliKind, CloseWait, CompactingGuard, HeadlessInner, HeadlessSession,
+    ParseState, SubagentNote, TurnOutcome,
 };
 use crate::config::AcpCli;
 use crate::paths::Canonical;
@@ -551,11 +551,15 @@ fn claim(
     key: Option<&(String, zeroize::Zeroizing<String>)>,
 ) -> anyhow::Result<Claimed> {
     let (argv, started) = (&launch.argv, &launch.started);
-    let old = {
+    let (old, rest_close, reused) = {
         let mut inner = session.inner.lock().expect("headless inner");
         if inner.generation != generation {
             anyhow::bail!("turn cancelled");
         }
+        // A rest may be closing the previous process on its own thread.
+        // Wait for it before this turn writes, so two processes do not share
+        // one session file. The wait is outside the lock.
+        let rest_close = inner.rest_close.clone();
         let inner = &mut *inner;
         let keep = !fresh
             && inner.live.as_mut().is_some_and(|live| {
@@ -581,7 +585,7 @@ fn claim(
                 for_user: inner.for_user,
                 said: false,
                 generation,
-                tx,
+                tx: tx.clone(),
                 end,
                 prompt_id,
                 prompted: false,
@@ -596,9 +600,10 @@ fn claim(
                 end,
             };
             open_turn(inner);
-            return Ok(claimed);
+            (None, rest_close, Some(claimed))
+        } else {
+            (inner.live.take(), rest_close, None)
         }
-        inner.live.take()
     };
     // Outside the lock: the CLI gets a moment to close.
     if let Some(mut old) = old {
@@ -606,6 +611,12 @@ fn claim(
         if crate::owed_work::process_gone(&session.id) {
             crate::daemon::report_work_later(&session.id);
         }
+    }
+    if let Some(rest_close) = rest_close {
+        rest_close.wait();
+    }
+    if let Some(claimed) = reused {
+        return Ok(claimed);
     }
 
     let mut cmd = cli_command(session, argv, &started.cwd);
@@ -3054,13 +3065,24 @@ fn arm_stop_wait(session: &Arc<HeadlessSession>, wait: StopWait) {
         });
 }
 
-/// Kills the child if the thread that should have closed it never started.
-struct Parked(Option<LiveCli>);
+/// Kills the child if the thread that should have closed it never started,
+/// then lets the next process go. `Drop` always finishes the wait.
+struct Closing {
+    live: Option<LiveCli>,
+    done: Arc<CloseWait>,
+    session: Arc<HeadlessSession>,
+}
 
-impl Drop for Parked {
+impl Drop for Closing {
     fn drop(&mut self) {
-        if let Some(mut live) = self.0.take() {
+        if let Some(mut live) = self.live.take() {
             kill_all(&mut live.child);
+        }
+        self.done.finish();
+        if let Ok(mut inner) = self.session.inner.lock() {
+            if inner.rest_close.as_ref().is_some_and(|wait| Arc::ptr_eq(wait, &self.done)) {
+                inner.rest_close = None;
+            }
         }
     }
 }
@@ -3082,28 +3104,32 @@ fn resting(inner: &HeadlessInner) -> bool {
 /// Take the resident process of an idle bot and close it. The session id
 /// stays, so the next message resumes it. A turn `kick` has already marked,
 /// or one the process already holds, keeps the process: the check and the
-/// take share the session lock. Nothing is written to the chat, and owed
-/// work is left for the CLI to answer once it is up again.
-pub(super) fn release_idle(session: &HeadlessSession) -> bool {
-    let Some(live) = session.inner.lock().ok().and_then(|mut inner| {
-        if !resting(&inner) {
+/// take share the session lock. Work still owed keeps it too: the close does
+/// not settle that work, because a late settle could drop a task the next
+/// process already started. Nothing is written to the chat.
+pub(super) fn release_idle(session: &Arc<HeadlessSession>) -> bool {
+    let Some((live, done)) = session.inner.lock().ok().and_then(|mut inner| {
+        if !resting(&inner) || crate::owed_work::remains(&session.id) {
             return None;
         }
-        inner.live.take()
+        let live = inner.live.take()?;
+        let done = CloseWait::new();
+        inner.rest_close = Some(Arc::clone(&done));
+        Some((live, done))
     }) else {
         return false;
     };
-    let mut parked = Parked(Some(live));
+    let parked = Closing {
+        live: Some(live),
+        done,
+        session: Arc::clone(session),
+    };
     // Off the cleanup tick: closing waits for the process to exit.
     let spawned = std::thread::Builder::new()
         .name(format!("crew-rest-{}", session.id))
-        .spawn(move || {
-            if let Some(mut live) = parked.0.take() {
-                kill_all(&mut live.child);
-            }
-        });
+        .spawn(move || drop(parked));
     if spawned.is_err() {
-        // `Parked`'s drop closes it here instead.
+        // `Closing`'s drop already closed it on this thread.
         eprintln!("[crew] {}: could not close the resting CLI on its own", session.id);
     }
     true
@@ -3161,6 +3187,71 @@ fn watch_of(background: &[(String, Watch)]) -> Vec<Watch> {
 #[cfg(test)]
 pub(crate) fn open_turns(session: &HeadlessSession) -> usize {
     session.inner.lock().unwrap().live.as_ref().map_or(0, |live| live.turns.len())
+}
+
+/// Park a `sleep` as `session`'s resident CLI and leave the bot idle.
+#[cfg(all(test, unix))]
+pub(super) fn plant_idle_sleep(session: &HeadlessSession) -> u32 {
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new("sleep")
+        .arg("60")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("sleep");
+    let pid = child.id();
+    let stdin = child.stdin.take().expect("stdin");
+    let session_id = session
+        .inner
+        .lock()
+        .ok()
+        .and_then(|inner| inner.session_id.clone())
+        .unwrap_or_else(|| "sess-park".into());
+    let live = LiveCli {
+        serial: 7,
+        proto: Proto::Claude,
+        child,
+        stdin: Arc::new(Mutex::new(stdin)),
+        started: Started {
+            argv: vec!["claude".into()],
+            cwd: PathBuf::from("/tmp"),
+            session_id: Some(session_id),
+            setup: String::new(),
+            key: String::new(),
+        },
+        turns: VecDeque::new(),
+        background: Vec::new(),
+        acp_session: None,
+        next_id: 1,
+        grok_state: None,
+        claude_state: None,
+        turn_id: None,
+        approval: None,
+        pid,
+        lines: Arc::new(AtomicU64::new(0)),
+    };
+    let mut inner = session.inner.lock().expect("headless inner");
+    inner.status = crate::protocol::AgentStatus::Idle;
+    inner.user_turns = 0;
+    inner.live_turn = false;
+    inner.watch.clear();
+    inner.in_flight = None;
+    if inner.session_id.is_none() {
+        inner.session_id = Some("sess-park".into());
+    }
+    inner.live = Some(live);
+    pid
+}
+
+/// Kill the resident CLI a test planted, if it is still there.
+#[cfg(all(test, unix))]
+pub(super) fn stop_planted(session: &HeadlessSession) {
+    let live = session.inner.lock().ok().and_then(|mut inner| inner.live.take());
+    if let Some(mut live) = live {
+        kill_all(&mut live.child);
+    }
 }
 
 #[cfg(test)]
@@ -3508,6 +3599,7 @@ mod tests {
                 for_user: true,
                 floor: Default::default(),
                 floor_waits: Vec::new(),
+                rest_close: None,
             }),
             route_gate: Mutex::new(()),
         });
@@ -3576,6 +3668,7 @@ mod tests {
                 for_user: true,
                 floor: Default::default(),
                 floor_waits: Vec::new(),
+                rest_close: None,
             }),
             route_gate: Mutex::new(()),
         });
@@ -3675,6 +3768,157 @@ mod tests {
             let inner = session.inner.lock().unwrap();
             assert!(inner.live.is_some());
             assert_eq!(inner.session_id.as_deref(), Some("sess-1"));
+        });
+    }
+
+    /// The close has already taken the process and is waiting out `SIGTERM`.
+    /// The turn starts a new process only after that one has exited, and the
+    /// prompt is written once.
+    #[cfg(unix)]
+    #[test]
+    fn a_turn_starts_only_after_the_resting_process_exits() {
+        use std::os::unix::process::CommandExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        crate::paths::testing::with_home("rest-wait", || {
+            let home = crate::paths::home_dir();
+            let count = home.join("started-count");
+            let prompt = home.join("prompt-once");
+            let slow = home.join("slow.sh");
+            let next = home.join("next.sh");
+            // `ready` is printed only after SIGTERM is ignored, so the close
+            // cannot land before the trap and skip the grace.
+            std::fs::write(
+                &slow,
+                "trap '' TERM\necho ready\nwhile true; do sleep 0.2; done\n",
+            )
+            .unwrap();
+            std::fs::write(
+                &next,
+                format!(
+                    "echo x >> '{}'\nIFS= read -r line\nprintf '%s\\n' \"$line\" >> '{}'\nprintf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\"}}'\n",
+                    count.display(),
+                    prompt.display(),
+                ),
+            )
+            .unwrap();
+            let mut child = std::process::Command::new("sh")
+                .arg(&slow)
+                .process_group(0)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let stdin = child.stdin.take().unwrap();
+            let mut ready = String::new();
+            std::io::BufRead::read_line(
+                &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+                &mut ready,
+            )
+            .unwrap();
+            assert_eq!(ready.trim(), "ready");
+            let live = LiveCli {
+                serial: 7,
+                proto: Proto::Claude,
+                child,
+                stdin: Arc::new(Mutex::new(stdin)),
+                started: Started {
+                    argv: vec!["claude".into()],
+                    cwd: home.clone(),
+                    session_id: Some("sess-1".into()),
+                    setup: String::new(),
+                    key: String::new(),
+                },
+                turns: VecDeque::new(),
+                background: Vec::new(),
+                acp_session: None,
+                next_id: 1,
+                grok_state: None,
+                claude_state: None,
+                turn_id: None,
+                approval: None,
+                pid,
+                lines: Arc::new(AtomicU64::new(0)),
+            };
+            let session = Arc::new(HeadlessSession {
+                id: "rest-bot".into(),
+                name: "rest-bot".into(),
+                cmd: vec!["claude".into()],
+                cwd: home.clone(),
+                inner: Mutex::new(HeadlessInner {
+                    status: AgentStatus::Idle,
+                    last_output: Instant::now(),
+                    seq: 0,
+                    cols: 80,
+                    rows: 24,
+                    session_id: Some("sess-1".into()),
+                    child: None,
+                    generation: 3,
+                    interrupted: false,
+                    in_flight: None,
+                    first_output_timeout: None,
+                    watch: Vec::new(),
+                    live: Some(live),
+                    live_turn: false,
+                    user_turns: 0,
+                    asker: None,
+                    for_user: true,
+                    floor: Default::default(),
+                    floor_waits: Vec::new(),
+                    rest_close: None,
+                }),
+                route_gate: Mutex::new(()),
+            });
+            let _guard = KillChild(Arc::clone(&session));
+            let early = Arc::new(AtomicBool::new(false));
+            let stop = Arc::new(AtomicBool::new(false));
+            let watch_count = count.clone();
+            let early_flag = Arc::clone(&early);
+            let stop_flag = Arc::clone(&stop);
+            let watcher = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !stop_flag.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    if watch_count.exists() && !super::super::has_exited(pid) {
+                        early_flag.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            let closing = Instant::now();
+            assert!(release_idle(&session));
+            let argv = vec!["sh".into(), next.display().to_string()];
+            let launch = Launch {
+                proto: Proto::Claude,
+                argv: argv.clone(),
+                started: Started {
+                    argv,
+                    cwd: home,
+                    session_id: Some("sess-1".into()),
+                    setup: String::new(),
+                    key: String::new(),
+                },
+                acp: None,
+                codex: None,
+            };
+            let mut turn_no = 0;
+            let outcome = run_turn(&session, &launch, "only once", 3, &mut turn_no, None, &|| false);
+            stop.store(true, Ordering::Relaxed);
+            watcher.join().unwrap();
+            let outcome = outcome.expect("the turn runs");
+            assert!(outcome.error.is_none(), "{:?}", outcome.error);
+            assert!(!early.load(Ordering::Relaxed), "the new process started while the old one still ran");
+            let started_n = std::fs::read_to_string(&count).unwrap_or_default().lines().count();
+            assert_eq!(started_n, 1, "the prompt was handed to one process");
+            let got = std::fs::read_to_string(&prompt).unwrap_or_default();
+            assert_eq!(got.matches("only once").count(), 1, "{got}");
+            assert!(super::super::has_exited(pid));
+            assert!(
+                closing.elapsed() >= Duration::from_secs(2),
+                "the old process was gone in {:?}, so the turn did not wait it out",
+                closing.elapsed()
+            );
         });
     }
 
