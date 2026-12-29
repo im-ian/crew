@@ -290,6 +290,12 @@ pub enum Request {
     Messages {
         agent: String,
     },
+    /// Picture quotes in this chat, including rows the window has not loaded.
+    /// The window matches the path. A waiting line, a cancelled one, and
+    /// another bot's row are not among them.
+    PictureQuotes {
+        agent: String,
+    },
     /// The end of a chat, not all of it: rows from `start` (or the last
     /// `tail`), widened to hold `need` and the rows after `since_ts`.
     /// A card still waiting above that start is named beside the rows.
@@ -1060,6 +1066,12 @@ pub enum Event {
     Messages {
         agent: String,
         messages: Vec<ChatMessage>,
+    },
+    /// What `Request::PictureQuotes` asked for: each picture the user quoted
+    /// with a region note, oldest first. `note` is the lines through `marked:`.
+    PictureQuotes {
+        agent: String,
+        quotes: Vec<PictureQuote>,
     },
     /// A login's screen as text, and how it stands: running, done, failed,
     /// cancelled, or none before one ran. Never stored.
@@ -2133,6 +2145,18 @@ pub struct SkillUse {
     /// skill: what a window sends here is not used.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub body: String,
+}
+
+/// A picture the user quoted with regions, as stored. `note` runs through
+/// `marked:` and nothing after it. The window decides which open picture it
+/// belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureQuote {
+    /// The chat row this quote was sent in. A number is not unique across rows.
+    pub id: String,
+    pub path: String,
+    pub ts: u64,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

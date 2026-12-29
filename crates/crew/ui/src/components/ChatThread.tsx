@@ -2142,7 +2142,7 @@ function IncomingView({
           </div>
         )}
         {!quoteInside ? (
-          <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} alone />
+          <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} alone marksAgent={agent?.id} />
         ) : null}
         {media.length ? (
           <div className="msg-media">
@@ -2156,6 +2156,7 @@ function IncomingView({
                 onMention={onSelectAgent}
                 baseDir={workDir(agent)}
                 albumKey={mediaKey(m.id, i)}
+                marksAgent={agent?.id}
               />
             ))}
           </div>
@@ -2191,9 +2192,10 @@ function IncomingView({
                 onMention={onSelectAgent}
                 baseDir={workDir(agent)}
                 albumKey={partKey(m.id, i)}
+                marksAgent={agent?.id}
                 lead={
                   quoteInside && i === 0 ? (
-                    <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} />
+                    <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} marksAgent={agent?.id} />
                   ) : undefined
                 }
               />
@@ -4916,7 +4918,7 @@ function Bubble({
     >
       <div className="me-msg">
         {!quoteInside ? (
-          <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} alone />
+          <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} alone marksAgent={currentAgent?.id} />
         ) : null}
         {media.length ? (
           <RegionBadgeContext.Provider value={badges}>
@@ -4930,6 +4932,7 @@ function Bubble({
                   onMention={onSelectAgent}
                   baseDir={workDir(currentAgent)}
                   albumKey={mediaKey(m.id, i)}
+                  marksAgent={currentAgent?.id}
                 />
               ))}
             </div>
@@ -4945,14 +4948,15 @@ function Bubble({
               baseDir={workDir(currentAgent)}
               albumKey={proseKey(m.id)}
               skills={m.skills}
+              marksAgent={currentAgent?.id}
               lead={
                 quoteInside || sent.groups.length ? (
                   <>
                     {quoteInside ? (
-                      <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} />
+                      <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} marksAgent={currentAgent?.id} />
                     ) : null}
                     {sent.groups.length ? (
-                      <RegionNotes groups={sent.groups} beforeComment={!!prose.trim()} />
+                      <RegionNotes groups={sent.groups} beforeComment={!!prose.trim()} agent={currentAgent?.id} messageId={m.id} />
                     ) : null}
                   </>
                 ) : undefined

@@ -3489,17 +3489,21 @@ button.channel-who:hover {
 .msg-media + .bubble-stack { margin-top: var(--space-6); }
 /* A sent picture's notes sit in the balloon under it. The count is only for marks with no words. */
 .region-count { pointer-events: none; }
-.region-count > span {
+.region-count > span,
+.region-count > button {
   display: block;
   padding: 0 var(--space-8);
+  border: 0;
   border-radius: 99px;
   background: #3b82f6;
   color: #fff;
+  font: inherit;
   font-size: 12px;
   font-weight: calc(650 + var(--weight-shift, 0));
   line-height: 20px;
   white-space: nowrap;
 }
+.region-count > button { pointer-events: auto; cursor: pointer; }
 /* Above the picture, clear of it. A negative margin let the picture cover the pill. */
 .region-count.is-above {
   display: block;
@@ -3548,6 +3552,20 @@ button.channel-who:hover {
   align-items: flex-start;
   gap: 9px;
   margin: 0;
+}
+.bubble.md .region-notes .region-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 .region-n {
   flex: none;
@@ -6504,6 +6522,43 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
   background: #3b82f6;
   color: #fff;
 }
+/* View: a blue ring and a blue count. Hidden, or off with marks on a computer: a slash and a white count. */
+.img-preview-bar button.is-region { position: relative; }
+.img-preview-bar button.is-region.is-view,
+.img-preview-bar button.is-region.is-view:hover:not(:disabled),
+.img-preview-bar button.is-region.is-view:focus-visible {
+  background: transparent;
+  color: #fff;
+  box-shadow: inset 0 0 0 2px #3b82f6;
+}
+.img-preview-bar button.is-region.is-hide::after {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  transform: rotate(-45deg);
+  pointer-events: none;
+}
+.img-region-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: #fff;
+  color: #111;
+  font: 700 9px/14px sans-serif;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.img-preview-bar button.is-region.is-view .img-region-badge {
+  background: #3b82f6;
+  color: #fff;
+}
 .img-preview-gap {
   width: 1px;
   align-self: stretch;
@@ -6743,6 +6798,21 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 }
 /* The box whose note is open. A light fill, so it reads among the others. */
 .img-region.is-now { background: rgba(59, 130, 246, 0.12); }
+/* A box already sent. White, with a dark line outside so it shows on a light picture. */
+.img-region.is-sent {
+  border-color: #fff;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.6), 0 1px 6px rgba(0, 0, 0, 0.3);
+}
+.img-region.is-sent .img-region-n {
+  background: #fff;
+  color: #1a1a1a;
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.62);
+}
+/* The sent box being read. A pale fill and a blue ring, not the blue of a new note. */
+.img-region.is-sent.is-now {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.6), 0 0 0 5px rgba(59, 130, 246, 0.6);
+}
 /* The rubber band follows the drag. It is not a box to press yet. */
 .img-region.is-draft { pointer-events: none; }
 .img-region-n {
@@ -6829,7 +6899,16 @@ html:has(.img-preview.has-composer) :is(.mention-menu, .plus-menu) {
 .img-region-acts button.is-done:hover,
 .img-region-acts button.is-done:focus-visible { background: #3b82f6; }
 /* A phone pins the note to the screen width. 16px keeps iOS from zooming the page. */
+/* A sent note is read, not written. It stays this size when the picture turns. */
+.img-region-pop.is-read {
+  display: block;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.img-region-read { margin: 0; white-space: pre-wrap; }
+.img-region-when { margin: 4px 0 0; color: rgba(255, 255, 255, 0.62); font-size: 12px; }
 .img-region-pop.is-phone { font-size: 16px; }
+.img-region-pop.is-phone .img-region-when { font-size: 13px; }
 .img-region-pop.is-phone textarea { padding: 9px 0; max-height: 130px; }
 .img-region-pop.is-phone .img-region-acts button { width: 40px; height: 40px; }
 .img-preview.is-live img.is-zoomed:active { cursor: grabbing; }

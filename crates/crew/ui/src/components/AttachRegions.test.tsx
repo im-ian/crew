@@ -147,7 +147,7 @@ describe("boxes on a picture that is not sent yet", () => {
     act(() => select()!.click());
     draw([20, 20], [80, 60]);
     draw([90, 20], [120, 60]);
-    act(() => select()!.click());
+    act(() => document.querySelector<HTMLButtonElement>(".img-preview .is-region")!.click());
     click(".img-preview-edge.is-prev");
     expect(boxes()).toBe(1);
     close();

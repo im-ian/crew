@@ -7,6 +7,8 @@ export type RegionGroup = {
   ref: string;
   src: "path" | "url" | "name";
   boxes: RegionBox[];
+  /** The copy with the boxes drawn on. Opening the note shows `ref` instead. */
+  marked?: string;
 };
 
 /** What a sent message shows for its region notes, apart from the stored text. */
@@ -87,7 +89,15 @@ export function sentRegions(
     if (!groupKey || seen.has(groupKey)) return;
     seen.add(groupKey);
     const boxes = picture.regions.boxes;
-    if (boxes.some((box) => box.text.trim())) groups.push({ key: groupKey, ref: picture.ref, src: picture.src, boxes });
+    if (boxes.some((box) => box.text.trim())) {
+      groups.push({
+        key: groupKey,
+        ref: picture.ref,
+        src: picture.src,
+        boxes,
+        marked: picture.regions.marked,
+      });
+    }
     else if (dest && boxes.length) badges.push({ key: groupKey, count: boxes.length });
   });
   return { hidden, badges, groups };

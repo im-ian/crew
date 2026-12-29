@@ -1197,6 +1197,19 @@ pub fn last_rows(agent: &str, n: usize) -> Vec<ChatMessage> {
     })
 }
 
+/// Picture quotes in this chat, oldest first, including rows the window has
+/// not loaded. A reply still being written is left out. A parked chat is read
+/// a row at a time.
+pub fn picture_quotes(agent: &str) -> Vec<crate::protocol::PictureQuote> {
+    scan_final_rows(agent, |row| {
+        let found = crate::rows::picture_quotes_of(std::slice::from_ref(row));
+        (!found.is_empty()).then_some(found)
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// Every row of the chat, copied out of memory, or for a parked chat taken
 /// as its file is read: one copy, not the read and a copy of it.
 pub fn messages(agent: &str) -> Vec<ChatMessage> {
@@ -5636,6 +5649,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn picture_quotes_follow_the_rows_that_remain() {
+        crate::paths::testing::with_home("picture-quotes", || {
+            let key = "picquotes";
+            let note = "image 10x10\n1: x=1 y=2 w=3 h=4\nmarked: /tmp/m.png";
+            let sent = format!("[crew reply:p from:picture]\n/tmp/a.png\n\n{note}\n\n봐");
+            let row = push_user(key, "user", &sent);
+            let waiting = push_user(key, "user", &format!("[crew reply:q from:picture]\n/tmp/b.png\n\n{note}"));
+            set_queued(key, &waiting.id, true);
+            push_system(key, "crew", &sent, None);
+            let paths = || picture_quotes(key).into_iter().map(|q| q.path).collect::<Vec<_>>();
+            assert_eq!(paths(), vec!["/tmp/a.png".to_string()]);
+            let edited = "image 10x10\n2: x=0 y=0 w=4 h=4\nmarked: /tmp/m2.png";
+            set_line(
+                key,
+                &row.id,
+                &format!("[crew reply:p from:picture]\n/tmp/a.png\n\n{edited}\n\n고쳤어"),
+                Vec::new(),
+            );
+            let now = picture_quotes(key);
+            assert_eq!(now.len(), 1);
+            assert!(now[0].note.contains("2: x=0"), "{}", now[0].note);
+            // Cancel drops the row, so the next read does not find it.
+            remove_row(key, &row.id);
+            assert!(picture_quotes(key).is_empty());
+            let again = push_user(key, "user", &sent);
+            assert_eq!(picture_quotes(key).len(), 1);
+            // Retention removes the row. The scan has nothing left to read.
+            cancel_expect(key);
+            assert_eq!(remove_rows(key, |m| m.id == again.id).ok(), Some(1));
+            assert!(picture_quotes(key).is_empty(), "kept after retention");
+            push_user(key, "user", &sent);
+            cancel_expect(key);
+            assert!(remove_rows(key, |_| true).is_ok(), "still answering");
+            assert!(picture_quotes(key).is_empty(), "kept after the chat was deleted");
+            push_user("otherbot", "user", &sent);
+            assert!(picture_quotes(key).is_empty());
+            assert_eq!(picture_quotes("otherbot").len(), 1);
+        });
+    }
 
     /// A chat file's rows as they are on disk, read as they lie: no writer
     /// held off, no cut save finished.

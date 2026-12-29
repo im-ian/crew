@@ -320,6 +320,9 @@ export const api = {
   tellMessage: (to: string, text: string, from = "user") =>
     invoke<void>("tell_message", { from, to, text }),
   getMessages: (agent: string) => invoke<ChatMessage[]>("get_messages", { agent }),
+  /** Picture quotes in this chat, including rows the window has not loaded. */
+  pictureQuotes: (agent: string) =>
+    invoke<{ id: string; path: string; ts: number; note: string }[]>("picture_quotes", { agent }),
   /**
    * The end of a chat: from `start` (or the last `tail` rows), widened to hold
    * `need` and the rows after `sinceTs`. A card still waiting above that

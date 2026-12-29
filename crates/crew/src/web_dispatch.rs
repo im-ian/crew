@@ -5,7 +5,7 @@
 use serde_json::Value;
 
 use crate::groups::SidebarGroup;
-use crate::protocol::CloneParts;
+use crate::protocol::{CloneParts, SkillUse};
 
 fn arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> Result<T, String> {
     let v = args.get(key).cloned().unwrap_or(Value::Null);
@@ -27,16 +27,16 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             let text: String = arg(&args, "text")?;
             let steer: bool = arg(&args, "steer")?;
-            let keep_order = arg(&args, "keepOrder")?;
+            let keep_order: Option<bool> = arg(&args, "keepOrder")?;
             let id: Option<String> = arg(&args, "id")?;
-            let skills = arg(&args, "skills")?;
+            let skills: Option<Vec<SkillUse>> = arg(&args, "skills")?;
             ok(crate::desktop::send_message(agent, text, steer, keep_order, id, skills)?)
         }
         "hold_message" => {
             let agent: String = arg(&args, "agent")?;
             let text: String = arg(&args, "text")?;
             let id: Option<String> = arg(&args, "id")?;
-            let skills = arg(&args, "skills")?;
+            let skills: Option<Vec<SkillUse>> = arg(&args, "skills")?;
             ok(crate::desktop::hold_message(agent, text, id, skills)?)
         }
         "cancel_held" => {
@@ -57,7 +57,7 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             let message_id: String = arg(&args, "messageId")?;
             let text: String = arg(&args, "text")?;
-            let skills = arg(&args, "skills")?;
+            let skills: Option<Vec<SkillUse>> = arg(&args, "skills")?;
             ok(crate::desktop::edit_queued(agent, message_id, text, skills)?)
         }
         "send_queued" => {
@@ -202,6 +202,10 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::get_messages(agent)?)
         }
+        "picture_quotes" => {
+            let agent: String = arg(&args, "agent")?;
+            ok(crate::desktop::picture_quotes(agent)?)
+        }
         "get_messages_page" => {
             let agent: String = arg(&args, "agent")?;
             let start: Option<usize> = arg(&args, "start")?;
@@ -323,7 +327,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let key: String = arg(&args, "key")?;
             ok(crate::desktop::list_routine_runs(agent, key)?)
         }
-        "get_shared_memory" => ok(crate::desktop::get_shared_memory()?),
+        "get_shared_memory" => {
+            ok(crate::desktop::get_shared_memory()?)
+        }
         "set_shared_memory" => {
             let text: String = arg(&args, "text")?;
             let base: String = arg(&args, "base")?;
@@ -550,7 +556,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let older_than_days: Option<u32> = arg(&args, "olderThanDays")?;
             ok(crate::desktop::storage_files(purge, card, used, older_than_days)?)
         }
-        "get_chat_retention" => ok(crate::desktop::get_chat_retention()?),
+        "get_chat_retention" => {
+            ok(crate::desktop::get_chat_retention()?)
+        }
         "preview_chat_retention" => {
             let keep: String = arg(&args, "keep")?;
             ok(crate::desktop::preview_chat_retention(keep)?)
@@ -770,6 +778,7 @@ pub const NAMES: &[&str] = &[
     "tell_message",
     "get_snapshot",
     "get_messages",
+    "picture_quotes",
     "get_messages_page",
     "daemon_ping",
     "note_ui_error",
