@@ -36,6 +36,11 @@ describe("where lessons stand", () => {
     expect(markState(mark("w"), fb)).toEqual({ kind: "waiting", count: 2 });
     expect(markState(mark("d"), fb)).toEqual({ kind: "dropped" });
     expect(markState(mark("gone"), fb)).toEqual({ kind: "pending" });
+    // No line came of it and none will: nothing to wait for.
+    expect(markState({ ...mark(), asked: true }, fb)).toBeNull();
+    expect(markState({ ...mark("a"), asked: true }, fb)).toEqual({ kind: "line", n: 1 });
+    // A bot on another PC never gets one.
+    expect(markState(mark(), fb, true)).toBeNull();
   });
 
   it("names a rule by its place in the list, not by how many rules there are", () => {
@@ -45,7 +50,7 @@ describe("where lessons stand", () => {
     };
     const second = markState({ id: "m", up: false, ts: 0, lesson: "b" }, fb);
     expect(second).toEqual({ kind: "line", n: 2 });
-    expect(translate("ko", "feedback.state.line", { n: second.kind === "line" ? second.n : 0 })).toBe("규칙 2번");
+    expect(translate("ko", "feedback.state.line", { n: second?.kind === "line" ? second.n : 0 })).toBe("규칙 2번");
     expect(translate("en", "feedback.state.line", { n: 2 })).toBe("Rule 2");
     expect(translate("ko", "feedback.lesson.dropped", { n: 2 })).toBe("빠진 규칙 2개");
   });

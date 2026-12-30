@@ -64,7 +64,8 @@ export function FeedbackPane({
   const when = (ts: number) => new Date(ts).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
   const days = groupByDay(shown, now);
   const stateChip = (mark: FeedbackMark) => {
-    const st = markState(mark, fb);
+    const st = markState(mark, fb, !!agent?.remote);
+    if (!st) return null;
     const label =
       st.kind === "line"
         ? t("feedback.state.line", { n: st.n })

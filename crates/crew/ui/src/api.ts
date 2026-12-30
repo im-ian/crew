@@ -151,6 +151,8 @@ export type FeedbackMark = {
   quote?: string;
   ts: number;
   lesson?: string | null;
+  /** No line is coming for it, or it already gave one. */
+  asked?: boolean;
   /** The reply is not in this bot's chat (a copy made without the chat). */
   gone?: boolean;
 };

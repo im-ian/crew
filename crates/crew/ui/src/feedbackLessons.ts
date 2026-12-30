@@ -53,11 +53,16 @@ export type MarkState =
   | { kind: "waiting"; count: number }
   | { kind: "dropped" };
 
-export function markState(mark: FeedbackMark, fb: BotFeedback): MarkState {
+/**
+ * Null when there is nothing to say: no line, and none is coming. A bot on
+ * another PC (`remote`) never gets one, since it reads nothing kept here.
+ */
+export function markState(mark: FeedbackMark, fb: BotFeedback, remote = false): MarkState | null {
   const lesson = mark.lesson ? (fb.lessons ?? []).find((l) => l.id === mark.lesson) : undefined;
-  if (!lesson) return { kind: "pending" };
+  const none: MarkState | null = mark.asked || remote ? null : { kind: "pending" };
+  if (!lesson) return none;
   if (lesson.dropped) return { kind: "dropped" };
   if (isWaiting(lesson)) return { kind: "waiting", count: lesson.count };
   const n = activeLessons(fb).findIndex((l) => l.id === lesson.id);
-  return n < 0 ? { kind: "pending" } : { kind: "line", n: n + 1 };
+  return n < 0 ? none : { kind: "line", n: n + 1 };
 }
