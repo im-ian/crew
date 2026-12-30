@@ -229,6 +229,8 @@ function MsgSlot({
   );
 }
 
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
 /**
  * One mounted row in a virtual thread. The start height is chosen once per
  * mount: a row that scrolls back into view does not play the entrance again,
@@ -852,18 +854,29 @@ function ChatThreadView({
     if (el.clientHeight > 0) setViewport(el.clientHeight);
   }, [focusId, focusReady, virtual]);
 
-  // Bring the hit on screen. `messages` is a dependency because the row may
-  // not be mounted yet when the id arrives.
+  // Bring the hit on screen once its row is drawn: it may not be loaded or
+  // mounted when the id arrives, so every render looks until it is. Lines
+  // coming in bring it back to the middle, unless the reader has moved.
+  const jumped = useRef<{ id: string; messages: ChatMessage[] } | null>(null);
+  const leftJump = useRef<string | null>(null);
+  const [drawnId, setDrawnId] = useState<string | null>(null);
   useEffect(() => {
-    if (!highlightId) return;
-    const root = ref.current;
-    if (!root) return;
-    const el = root.querySelector(
+    if (!highlightId) {
+      jumped.current = null;
+      leftJump.current = null;
+      if (drawnId) setDrawnId(null);
+      return;
+    }
+    if (leftJump.current === highlightId) return;
+    if (jumped.current?.id === highlightId && jumped.current.messages === messages) return;
+    const el = ref.current?.querySelector(
       `[data-msg-id="${CSS.escape(highlightId)}"]`,
-    ) as HTMLElement | null;
+    ) as HTMLElement | null | undefined;
     if (!el) return;
+    jumped.current = { id: highlightId, messages };
     el.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [highlightId, messages]);
+    if (drawnId !== highlightId) setDrawnId(highlightId);
+  });
 
   // Open on the divider: the first line the reader has not seen at the top.
   // Once there, a scroll that reaches the bottom is the reader's own.
@@ -885,11 +898,16 @@ function ChatThreadView({
   // stopped flashing and the scroll kept snapping back.
   const doneRef = useRef(onHighlightDone);
   doneRef.current = onHighlightDone;
+  // Timed from when the row is drawn, not from the ask: an older page can take
+  // longer than the flash. A row that is loaded but never drawn here (it sits
+  // in a side chat) ends the same way.
+  const drawn = !!highlightId && drawnId === highlightId;
+  const loaded = !!highlightId && messages.some((m) => m.id === highlightId);
   useEffect(() => {
-    if (!highlightId) return;
+    if (!highlightId || (!drawn && !loaded)) return;
     const t = window.setTimeout(() => doneRef.current?.(), 1600);
     return () => window.clearTimeout(t);
-  }, [highlightId]);
+  }, [highlightId, drawn, loaded]);
 
   useEffect(() => {
     if (!queuePick) return;
@@ -1054,6 +1072,14 @@ function ChatThreadView({
     movedRef.current = true;
   }
 
+  /** The reader is scrolling: a jump on its way is given up, one that arrived lets go. */
+  function leaveJump() {
+    takeOver();
+    if (!highlightId) return;
+    leftJump.current = highlightId;
+    if (jumped.current?.id !== highlightId) doneRef.current?.();
+  }
+
   function pendingCard(root: HTMLElement, id: string): HTMLElement | null {
     const card = root.querySelector(
       `[data-msg-id="${CSS.escape(id)}"] .choice-card.is-pending`,
@@ -1176,10 +1202,11 @@ function ChatThreadView({
         className="thread"
         ref={threadRef}
         onScroll={onThreadScroll}
-        onWheel={takeOver}
-        onPointerDown={takeOver}
-        onTouchMove={takeOver}
-        onKeyDown={takeOver}
+        onWheel={leaveJump}
+        // The scrollbar is the thread itself; a press on a line is not a scroll.
+        onPointerDown={(e) => (e.target === e.currentTarget ? leaveJump : takeOver)()}
+        onTouchMove={leaveJump}
+        onKeyDown={(e) => (SCROLL_KEYS.has(e.key) ? leaveJump : takeOver)()}
       >
         {virtual ? (
           flow.length > 0 ? (

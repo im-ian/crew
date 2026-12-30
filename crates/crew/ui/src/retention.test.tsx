@@ -14,6 +14,9 @@ import { useCrew } from "./useCrew";
 let rows: { id: string; role: string; from: string; ts: number; text: string }[] = [];
 let cut = 0;
 let asked: Record<string, unknown>[] = [];
+/** Holds back the next page of rows until called. */
+let release: (() => void) | null = null;
+let hold = false;
 let crew: ReturnType<typeof useCrew>;
 let root: Root | undefined;
 
@@ -32,6 +35,8 @@ beforeEach(async () => {
   rows = [row("old", 100), row("mid", 200), row("new", 300)];
   cut = 0;
   asked = [];
+  hold = false;
+  release = null;
   localStorage.clear();
   localStorage.setItem("crew.locale", "ko");
   localStorage.setItem("crew.last-chat", "impl");
@@ -49,7 +54,10 @@ beforeEach(async () => {
         const from = Math.min(Number(a.start ?? rows.length), Math.max(0, rows.length - Number(a.tail)));
         const at = rows.findIndex((m) => m.id === a.need);
         const start = Math.min(at < 0 ? from : Math.min(from, at), end);
-        return { messages: rows.slice(start, end), start, total: rows.length, ...(cut ? { cut } : {}) };
+        const page = { messages: rows.slice(start, end), start, total: rows.length, ...(cut ? { cut } : {}) };
+        if (!hold) return page;
+        hold = false;
+        return new Promise((done) => (release = () => done(page)));
       }
       case "get_read_marks": return {};
       case "list_archived_groups": return [];
@@ -114,9 +122,30 @@ describe("a chat the retention setting removed rows from", () => {
     expect(said()).toEqual([]);
   });
 
-  it("says nothing for a missing line where nothing was removed", async () => {
+  it("says so for a line that was taken back, with nothing removed by age", async () => {
     await act(async () => crew.selectAgent("impl", "gone"));
     await settle(200);
+    expect(said()).toEqual(["그 메시지는 이미 지워졌어요."]);
+    expect(crew.highlightId).toBeNull();
+  });
+});
+
+describe("a jump while older rows are on their way", () => {
+  it("goes on to its row once they are in", async () => {
+    // Enough rows that the chat opens on the newest page only.
+    rows = Array.from({ length: 500 }, (_, i) => row(`r${i}`, i + 1));
+    await act(async () => crew.selectAgent("impl"));
+    await settle(200);
+    expect(ids()).not.toContain("r0");
+    hold = true;
+    await act(async () => crew.loadOlder());
+    await settle();
+    await act(async () => crew.selectAgent("impl", "r0"));
+    await settle(200);
+    expect(ids()).not.toContain("r0");
+    await act(async () => release!());
+    await settle(200);
+    expect(ids()).toContain("r0");
     expect(said()).toEqual([]);
   });
 });
