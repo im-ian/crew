@@ -80,7 +80,7 @@ it("calls the computer a PC on the phone's general page", async () => {
 it("hides type-to-quote on the phone site", async () => {
   await open("chat", true);
   expect(document.body.textContent ?? "").not.toContain("고른 글에 바로 답장 쓰기");
-  expect(document.body.textContent ?? "").toContain("메시지 전달");
+  expect(document.body.textContent ?? "").toContain("작업 중에 보낸 메시지");
 });
 
 it("calls the computer a PC on the phone's display page", async () => {

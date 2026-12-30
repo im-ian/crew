@@ -64,7 +64,7 @@ it("groups the chat settings in boxes, each control at its row's end", async () 
   // Skills is a box of one row and needs no title of its own.
   expect(row("스킬").closest(".set-group")?.querySelector(".set-group-title")).toBeNull();
   // The choices sit in the head line beside the name, the note under them.
-  const delivery = row("메시지 전달");
+  const delivery = row("작업 중에 보낸 메시지");
   expect(delivery.querySelector(":scope > .set-head > .set-ctl > .seg")).not.toBeNull();
   expect(delivery.querySelector(":scope > .set-note")).not.toBeNull();
   // The wait folds out inside the same box as its switch.

@@ -2,7 +2,7 @@ const KEY = "crew.typeToQuote";
 
 /**
  * Typing over a chat selection quotes it. Off until this window turns it on,
- * same as the other window settings kept beside message delivery.
+ * same as the other window settings kept beside "Messages sent while working".
  */
 export function loadTypeToQuote(): boolean {
   try {
