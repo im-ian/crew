@@ -70,6 +70,7 @@ const HOME: &[(&str, Class)] = &[
     ("archived-groups.json", Class::Mask),
     ("auto-approve.json", Class::Skip),
     ("avatars", Class::Skip),
+    ("bookmarks.json", Class::Skip),
     ("bot-target", Class::Unscanned),
     ("cargo-target", Class::Unscanned),
     ("cargo-target-skip", Class::Skip),
