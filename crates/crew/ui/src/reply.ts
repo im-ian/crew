@@ -313,6 +313,7 @@ export function withReply(
   editing: boolean,
   regions = "",
   marked: ReplyTarget[] = [],
+  forwards: Forward[] = [],
 ): string {
   // A picture picked alone and again in a group goes out once.
   const quotes = replies
@@ -325,7 +326,7 @@ export function withReply(
       if (regions) quotes[at] = picture;
     } else if (replies.length < MAX_REPLIES) quotes.push(picture);
   }
-  return wrapReplies(raw, [...quotes, ...marked.flatMap(quoted)]);
+  return wrapReplies(raw, [...quotes, ...marked.flatMap(quoted)], forwards);
 }
 
 /**

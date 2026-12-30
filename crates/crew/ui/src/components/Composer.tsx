@@ -75,7 +75,7 @@ export type ComposerHandle = {
    * Change a message still waiting for the bot. `text` is a marked line and
    * `skills` carries the text of each pick in it.
    */
-  edit: (messageId: string, text: string, replies: ReplyTarget[], skills?: SkillUse[]) => void;
+  edit: (messageId: string, text: string, replies: ReplyTarget[], skills?: SkillUse[], forwards?: Forward[]) => void;
 };
 
 type Props = {
@@ -291,7 +291,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       fit();
       queueMicrotask(focusEditor);
     },
-    edit(id: string, text: string, targets: ReplyTarget[], skills?: SkillUse[]) {
+    edit(id: string, text: string, targets: ReplyTarget[], skills?: SkillUse[], carried: Forward[] = []) {
       const el = inputRef.current;
       if (!el) return;
       if (editingRef.current) for (const a of attachRef.current) revokePreview(a);
@@ -304,7 +304,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       fillEditor(el, text, skills);
       setAttaches([]);
       setReplies(targets);
-      setForwards([]);
+      setForwards(carried);
       setEditing({ id, text, was });
       setMention(null);
       setSlash(null);
@@ -1041,7 +1041,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     // A line the bot runs as a command takes no picture quote or note.
     const command = heardSkills(raw, bodyOf).startsWith("/");
     if (editing) {
-      raw = withReply(raw, replies, looking, true, "", markedQuotes(attaches));
+      raw = withReply(raw, replies, looking, true, "", markedQuotes(attaches), forwards);
       const { id, was } = editing;
       const sent = sendLine(raw, bodyOf);
       const result = await onEdit?.(id, sent.text, ...sent.picks);
@@ -1059,6 +1059,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         const before = was.replies.filter((quote) => !now.some((q) => sameReply(q, quote)));
         // The message's own quotes all stay: boxes on its pictures can take it past the limit.
         setReplies([...now, ...before.slice(0, Math.max(0, MAX_REPLIES - now.length))]);
+        const sending = forwardsRef.current;
+        setForwards([...sending, ...was.forwards.filter((f) => !sending.some((q) => sameForward(q, f)))]);
         setEditing(null);
         refreshEmpty();
         fit();
@@ -1091,7 +1093,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       const extra = previewAttach(looking, attaches.map((a) => a.path));
       if (extra) raw = [raw, attachMarkdown({ name: extra.name, path: extra.path, image: true })].filter(Boolean).join("\n\n");
     }
-    raw = withReply(raw, replies, command ? null : looking, false, note, markedQuotes(attaches));
+    raw = withReply(raw, replies, command ? null : looking, false, note, markedQuotes(attaches), forwards);
     const sent = sendLine(raw, bodyOf);
     const key = chatKey;
     const snapshot: Draft = {

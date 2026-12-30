@@ -27,6 +27,7 @@ function composer(): ComposerHandle {
     focus() {},
     attach() {},
     attachPaths() {},
+    forward() {},
     replyTo(target) {
       calls.reply = target;
     },

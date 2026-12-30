@@ -303,7 +303,13 @@ type Props = {
   /** Presses on waiting lines that the daemon has not answered. */
   queueActs?: Record<string, QueueAct>;
   /** Change it in the composer; it keeps its place in line. */
-  onEditQueued?: (messageId: string, text: string, replies: ReplyTarget[], skills?: SkillUse[]) => void;
+  onEditQueued?: (
+    messageId: string,
+    text: string,
+    replies: ReplyTarget[],
+    skills?: SkillUse[],
+    forwards?: Forwarded[],
+  ) => void;
   /** Send this waiting line without typing another one in front of it. */
   onSendQueued?: (messageId: string) => void;
   /** Waiting line the empty composer is pointing at. */
@@ -1096,7 +1102,7 @@ function ChatThreadView({
             }
             onEdit={
               revise.edit && onEditQueued && !m.answer
-                ? (text, replies) => onEditQueued(m.id, text, replies, m.skills)
+                ? (text, replies) => onEditQueued(m.id, text, replies, m.skills, splitReplies(m.text || "").forwards)
                 : undefined
             }
             onSend={

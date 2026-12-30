@@ -1091,8 +1091,8 @@ export function App() {
           }
           onCancelQueued={(id) => void crew.cancelQueued(id)}
           queueActs={crew.queueActs}
-          onEditQueued={(id, text, replies, skills) =>
-            composerRef.current?.edit(id, text, replies, skills)
+          onEditQueued={(id, text, replies, skills, forwards) =>
+            composerRef.current?.edit(id, text, replies, skills, forwards)
           }
           onSendQueued={(id) => void crew.sendQueued(id)}
           queuePick={queuePick}
@@ -1290,7 +1290,7 @@ export function App() {
               const message = crew.messages.find((m) => m.id === todo.id);
               if (!message) return false;
               const next = waitingEdit(markSkills(message.text || "", message.skills), crew.agents, t);
-              composerRef.current?.edit(todo.id, next.body, next.replies, message.skills);
+              composerRef.current?.edit(todo.id, next.body, next.replies, message.skills, next.forwards);
               return true;
             }}
             onJump={crew.highlightMessage}

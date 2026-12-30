@@ -1,23 +1,16 @@
-import { oneLine, plainText, splitReplies } from "./reply";
+import { oneLine, plainText, splitReplies, type Forward } from "./reply";
 import { plainSkills } from "./skillLine";
 import type { ChatMessage } from "./types";
 
-/** A message forwarded from a chat, whole. */
-export type Forward = {
-  /** The original row's id, and the chat it is in. */
-  id: string;
-  chat: string;
-  /** Who said it there: a bot id, or `user`. */
-  from: string;
-  ts: number;
-  text: string;
-};
+export type { Forward };
 
 /** What forwarding message `m` of bot `chat` sends: its words and attachments, without its quotes. */
 export function forwardsOf(m: ChatMessage, chat: string): Forward[] {
-  const body = splitReplies(m.text || "").body.trim();
-  if (!body) return [];
-  return [{ id: m.id, chat, from: m.role === "user" ? "user" : m.from, ts: m.ts, text: body }];
+  const { forwards, body } = splitReplies(m.text || "");
+  const text = body.trim();
+  // One forwarded on keeps saying where it first came from.
+  if (!text) return forwards;
+  return [...forwards, { id: m.id, chat, from: m.role === "user" ? "user" : m.from, ts: m.ts, text }];
 }
 
 /** The one line a chip or the picker shows of it. */
