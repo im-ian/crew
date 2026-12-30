@@ -34,6 +34,7 @@ let listFails = false;
 let cards: string[] = [];
 // The file names of the pictures bookmarked in one message of "impl".
 let shots: string[] = [];
+let thread: unknown[] = [];
 let bots: [string, string][] = [];
 let folders: [string, string[]][] = [];
 
@@ -65,6 +66,7 @@ beforeEach(() => {
   asked = [];
   marks = { impl: ["m1"], rev: ["r1", "r2"] };
   listFails = false;
+  thread = [];
   cards = [];
   shots = [];
   bots = [["impl", "구현"], ["rev", "리뷰어"]];
@@ -99,9 +101,9 @@ beforeEach(() => {
             items: ids.map((id) => `agent:${id}`),
           }));
         case "get_messages":
-          return [];
+          return thread;
         case "get_messages_page":
-          return { messages: [], start: 0, total: 0 };
+          return { messages: thread, start: 0, total: thread.length };
         case "get_read_marks":
           return {};
         case "list_archived_groups":
@@ -287,6 +289,26 @@ describe("the bookmark list", () => {
     await open();
     await press(all(".bm-shot")[1]);
     expect(document.querySelector(".bm-pane")).toBeNull();
+  });
+
+  it("goes from each picture of a line to that picture", async () => {
+    shots = ["a.png", "b.png"];
+    // Words between them, so each is drawn apart from the other.
+    const text = "![](/shots/a.png)\n\n그리고\n\n![](/shots/b.png)";
+    thread = [{ id: "p1", role: "assistant", from: "impl", text, ts: NOW }];
+    await start();
+    for (const at of [1, 0]) {
+      await open();
+      await press(all(".bm-shot")[at]);
+      // The flash comes once the row is drawn, and lasts a moment only.
+      await vi.waitFor(
+        () => {
+          const drawn = all('[data-msg-id="p1"] .media-row');
+          expect(drawn.map((group) => group.classList.contains("flash"))).toEqual([at === 0, at === 1]);
+        },
+        { timeout: 3000, interval: 20 },
+      );
+    }
   });
 
   it("follows a change made in another window", async () => {
