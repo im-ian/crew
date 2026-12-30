@@ -934,7 +934,7 @@ function ChatThreadView({
     if (!highlightId || (!drawn && !loaded)) return;
     const t = window.setTimeout(() => doneRef.current?.(), 1600);
     return () => window.clearTimeout(t);
-  }, [highlightId, drawn, loaded]);
+  }, [highlightId, highlightPart, drawn, loaded]);
 
   useEffect(() => {
     if (!queuePick) return;

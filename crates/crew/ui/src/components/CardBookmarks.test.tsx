@@ -48,7 +48,7 @@ const question = (state: "pending" | "answered" | "closed") =>
   }) as unknown as ChatMessage["choice"];
 const msg = (extra: Partial<ChatMessage>): ChatMessage => ({ id: "r1", role: "assistant", from: "a", ts: 3, text: "", ...extra });
 
-function draw(message: ChatMessage, marks: Partial<AgentInfo> = {}, jump?: BookmarkPart) {
+function draw(message: ChatMessage, marks: Partial<AgentInfo> = {}, jump?: BookmarkPart, done?: () => void) {
   const bot = { id: "a", name: "개발자", cli: "claude", status: "idle", cmd: [], cwd: "", routines: [], ...marks } as unknown as AgentInfo;
   act(() =>
     root.render(
@@ -67,6 +67,7 @@ function draw(message: ChatMessage, marks: Partial<AgentInfo> = {}, jump?: Bookm
           onBookmark={onBookmark}
           highlightId={jump ? message.id : null}
           highlightPart={jump}
+          onHighlightDone={done}
         />
         <BubbleMenu />
       </>,
@@ -177,5 +178,22 @@ describe("a message that is only a file", () => {
     draw(msg({ text: "[notes.txt](/tmp/notes.txt)" }));
     act(() => $(".bubble-row .bookmark-btn").click());
     expect(onBookmark).toHaveBeenLastCalledWith("r1", true, undefined);
+  });
+});
+
+describe("a jump's flash", () => {
+  it("is timed anew when it moves to another part of the same message", () => {
+    vi.useFakeTimers();
+    const done = vi.fn();
+    const message = msg({ text: `${PIC}\n\n그리고\n\n${PIC2}` });
+    const to = (name: string) => ({ kind: "image", path: `https://example.com/${name}.png` }) as BookmarkPart;
+    draw(message, {}, to("a"), done);
+    act(() => vi.advanceTimersByTime(1000));
+    draw(message, {}, to("b"), done);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(done).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(600));
+    expect(done).toHaveBeenCalledOnce();
+    vi.useRealTimers();
   });
 });
