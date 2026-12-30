@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { bookmarkDay, previewWords, type BookmarkDay, type BookmarkMemo } from "../bookmarkList";
 import { BotLabelProvider } from "../BotLabelContext";
+import { botLabel, botSearchText } from "../botLabel";
 import { listStamp, messageClockParts } from "../clock";
 import { Bookmark, FileText, ImageIcon, Menu, Search } from "../icons";
 import { useLocale } from "../LocaleContext";
@@ -53,6 +54,7 @@ export function BookmarksPane({
   const [query, setQuery] = useState(memo.query);
   const [noPicture, setNoPicture] = useState<string[]>([]);
   const body = useRef<HTMLDivElement>(null);
+  const tabRow = useRef<HTMLDivElement>(null);
   const restored = useRef(false);
   // The row to focus once the one taken off has left.
   const focusAt = useRef<number | null>(null);
@@ -64,12 +66,40 @@ export function BookmarksPane({
   const tabs = new Map<string, number>();
   for (const item of list) tabs.set(item.agent, (tabs.get(item.agent) ?? 0) + 1);
   const bot = picked && tabs.has(picked) ? picked : null;
+  // A name two bots in the list share gets its group; hovering and a screen
+  // reader get the group either way.
+  const named = new Map<string, number>();
+  for (const id of tabs.keys()) named.set(nameOf(id), (named.get(nameOf(id)) ?? 0) + 1);
+  const fullName = (id: string) => {
+    const agent = bots.get(id);
+    return agent ? botLabel(agent, groups) : id;
+  };
+  const shownName = (id: string) => (named.get(nameOf(id))! > 1 ? fullName(id) : nameOf(id));
+  const searchName = (id: string) => {
+    const agent = bots.get(id);
+    return agent ? botSearchText(agent, groups) : id;
+  };
+  const face = (id: string, className: string) => {
+    const agent = bots.get(id);
+    return (
+      <Avatar
+        as="span"
+        noTrack
+        className={className}
+        id={id}
+        name={nameOf(id)}
+        src={agent?.avatar}
+        shape={agent?.avatar_shape}
+        color={agent?.avatar_color}
+      />
+    );
+  };
   const needle = query.trim().toLocaleLowerCase();
   const rows = list.filter(
     (item) =>
       (!bot || item.agent === bot) &&
       (!needle ||
-        [nameOf(item.agent), mentionText(previewWords(item.preview), agents, groups), item.name ?? ""].some((s) =>
+        [searchName(item.agent), mentionText(previewWords(item.preview), agents, groups), item.name ?? ""].some((s) =>
           s.toLocaleLowerCase().includes(needle),
         )),
   );
@@ -85,6 +115,19 @@ export function BookmarksPane({
     restored.current = true;
     body.current.scrollTop = memo.scroll;
   }, [items, memo]);
+
+  // The picked tab may be past the edge of the row. Only that row scrolls:
+  // scrollIntoView would move the list under it too.
+  const hasTabs = tabs.size > 0;
+  useLayoutEffect(() => {
+    const row = tabRow.current;
+    const on = row?.querySelector<HTMLElement>("button.on");
+    if (!row || !on) return;
+    const edge = row.getBoundingClientRect();
+    const at = on.getBoundingClientRect();
+    if (at.left < edge.left) row.scrollLeft -= edge.left - at.left;
+    else if (at.right > edge.right) row.scrollLeft += at.right - edge.right;
+  }, [bot, hasTabs]);
 
   useLayoutEffect(() => {
     const at = focusAt.current;
@@ -123,7 +166,8 @@ export function BookmarksPane({
   }
 
   function row(item: BookmarkItem, day: BookmarkDay) {
-    const agent = bots.get(item.agent);
+    const full = fullName(item.agent);
+    const shown = shownName(item.agent);
     // One message can have a line for each part of it that is bookmarked.
     const key = `${item.agent}:${item.id}:${item.part ? JSON.stringify(item.part) : ""}`;
     const picture =
@@ -132,19 +176,19 @@ export function BookmarksPane({
     return (
       <li key={key} className="bm-row">
         <button type="button" className="bm-open" onClick={() => onOpen(item.agent, item.id)}>
-          <Avatar
-            as="span"
-            noTrack
-            className="bm-face"
-            id={item.agent}
-            name={nameOf(item.agent)}
-            src={agent?.avatar}
-            shape={agent?.avatar_shape}
-            color={agent?.avatar_color}
-          />
+          {face(item.agent, "bm-face")}
           <span className="bm-text">
             <span className="bm-line">
-              <span className="bm-name">{nameOf(item.agent)}</span>
+              <span className="bm-name" title={full}>
+                {shown === full ? (
+                  shown
+                ) : (
+                  <>
+                    <span aria-hidden="true">{shown}</span>
+                    <span className="sr-only">{full}</span>
+                  </>
+                )}
+              </span>
               <time className="bm-time" dateTime={new Date(item.ts).toISOString()}>
                 {stamp(item.ts, day)}
               </time>
@@ -237,7 +281,7 @@ export function BookmarksPane({
           {list.length ? (
             <>
               <div className="bm-tools">
-                <div className="pill-tabs bm-tabs" role="tablist">
+                <div className="pill-tabs bm-tabs" role="tablist" ref={tabRow}>
                   {[null, ...tabs.keys()].map((id) => (
                     <button
                       key={id ?? ""}
@@ -245,9 +289,12 @@ export function BookmarksPane({
                       role="tab"
                       aria-selected={bot === id}
                       className={bot === id ? "on" : ""}
+                      title={id ? fullName(id) : undefined}
+                      aria-label={id ? `${fullName(id)} ${tabs.get(id)}` : undefined}
                       onClick={() => pick(id)}
                     >
-                      {id ? nameOf(id) : t("bookmark.all")}
+                      {id ? face(id, "bm-tab-face") : null}
+                      {id ? shownName(id) : t("bookmark.all")}
                       <span>{id ? tabs.get(id) : list.length}</span>
                     </button>
                   ))}

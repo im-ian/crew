@@ -15541,7 +15541,19 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
   overflow-x: auto;
   scrollbar-width: none;
 }
-.bm-tabs button { flex-shrink: 0; }
+.bm-tabs button {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+}
+.bm-tabs .bm-tab-face {
+  width: 16px;
+  height: 16px;
+  margin: 0 var(--space-4) 0 0;
+  font-size: 9px;
+}
+/* The count's color and gap are not the face's. */
+.bm-tabs .bm-tab-face span { margin-left: 0; color: inherit; }
 .bm-search { width: 200px; flex-shrink: 0; }
 .bm-day-label {
   margin: var(--space-12) var(--space-8) var(--space-4);

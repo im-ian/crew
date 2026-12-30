@@ -32,6 +32,8 @@ let asked: [string, Record<string, unknown>][] = [];
 let marks: Record<string, string[]> = {};
 let listFails = false;
 let cards: string[] = [];
+let bots: [string, string][] = [];
+let folders: [string, string[]][] = [];
 
 const NOW = Date.now();
 const rows = [
@@ -59,6 +61,8 @@ beforeEach(() => {
   marks = { impl: ["m1"], rev: ["r1", "r2"] };
   listFails = false;
   cards = [];
+  bots = [["impl", "구현"], ["rev", "리뷰어"]];
+  folders = [["Crew", ["impl", "rev"]]];
   localStorage.clear();
   localStorage.setItem("crew.locale", "ko");
   localStorage.setItem("crew.last-chat", "impl");
@@ -80,9 +84,14 @@ beforeEach(() => {
         case "daemon_ping":
           return 1;
         case "list_agents":
-          return [person("impl", "구현"), person("rev", "리뷰어")];
+          return bots.map(([id, name]) => person(id, name));
         case "list_groups":
-          return [{ id: "g", name: "Crew", collapsed: false, items: ["agent:impl", "agent:rev"] }];
+          return folders.map(([name, ids]) => ({
+            id: name,
+            name,
+            collapsed: false,
+            items: ids.map((id) => `agent:${id}`),
+          }));
         case "get_messages":
           return [];
         case "get_messages_page":
@@ -129,7 +138,8 @@ afterEach(() => {
 const settle = async (ms = 80) => act(async () => new Promise((done) => setTimeout(done, ms)));
 const $ = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T & HTMLElement>(sel)!;
 const all = (sel: string) => [...document.querySelectorAll<HTMLElement>(sel)];
-const names = () => all(".bm-row .bm-name").map((e) => e.textContent);
+// As seen: a screen reader's copy with the group is not on screen.
+const names = () => all(".bm-row .bm-name").map((e) => (e.querySelector("[aria-hidden]") ?? e).textContent);
 const press = async (el: Element) => {
   await act(async () => (el as HTMLElement).click());
   await settle();
@@ -283,5 +293,37 @@ describe("the bookmark list", () => {
     await press($(".bm-failed button"));
     expect(document.querySelector(".bm-failed")).toBeNull();
     expect(document.querySelector(".bm-empty")).not.toBeNull();
+  });
+
+  const tabNames = () => all(".bm-tabs button").map((b) => b.textContent);
+  const spoken = () => all(".bm-tabs button").map((b) => b.getAttribute("aria-label"));
+
+  it.each([
+    ["in two groups", [["Crew", ["impl"]], ["Acorn", ["rev"]]], ["Acorn · 구현", "Crew · 구현"]],
+    ["in one group", [["Crew", ["impl", "rev"]]], ["Crew · 구현", "Crew · 구현"]],
+    ["one of them loose", [["Crew", ["impl"]]], ["구현", "Crew · 구현"]],
+  ] as [string, [string, string[]][], string[]][])("adds the group to bots of one name %s", async (_, groups, labels) => {
+    bots = [["impl", "구현"], ["rev", "구현"]];
+    folders = groups;
+    await start();
+    await open();
+    expect(tabNames()).toEqual(["모든 봇3", `${labels[0]}2`, `${labels[1]}1`]);
+    expect(spoken()).toEqual([null, `${labels[0]} 2`, `${labels[1]} 1`]);
+    expect(all(".bm-tabs .bm-tab-face")).toHaveLength(2);
+    expect(all(".bm-row .bm-name").map((e) => e.title)).toEqual([labels[0], labels[1], labels[0]]);
+  });
+
+  it("keeps a lone name short, says its group to hover and readers, and finds by it", async () => {
+    folders = [["Crew", ["impl"]], ["Acorn", ["rev"]]];
+    await start();
+    await open();
+    expect(tabNames()).toEqual(["모든 봇3", "리뷰어2", "구현1"]);
+    expect(spoken()).toEqual([null, "Acorn · 리뷰어 2", "Crew · 구현 1"]);
+    const name = all(".bm-row .bm-name")[0];
+    expect(name.title).toBe("Acorn · 리뷰어");
+    expect(name.querySelector("[aria-hidden]")?.textContent).toBe("리뷰어");
+    expect(name.querySelector(".sr-only")?.textContent).toBe("Acorn · 리뷰어");
+    await type($<HTMLInputElement>(".bm-search input"), "acorn");
+    expect(all(".bm-row")).toHaveLength(2);
   });
 });
