@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { habitual, pickSuggestion } from "./nextSay";
+import { habitual, isPutAway, pickSuggestion, putAway } from "./nextSay";
 import type { ChatMessage } from "./types";
 
 let n = 0;
@@ -15,13 +15,29 @@ const bot = (text: string): ChatMessage => ({ id: `b${++n}`, role: "assistant", 
 
 describe("pickSuggestion", () => {
   it("takes the bot's own line first", () => {
-    expect(pickSuggestion("  머지해줘 ", [user("확인"), user("확인")])).toBe("머지해줘");
+    const bots = { suggest: "  머지해줘 ", suggest_id: "m1" };
+    expect(pickSuggestion(bots, [user("확인"), user("확인")])).toEqual({ text: "머지해줘", reply: "m1" });
   });
   it("falls back to the line the user sends most", () => {
-    expect(pickSuggestion(null, [user("확인"), bot("x"), user("확인"), user("머지해줘")])).toBe("확인");
+    const rows = [user("확인"), bot("x"), user("확인"), user("머지해줘")];
+    expect(pickSuggestion({ suggest: null }, rows)).toEqual({ text: "확인", reply: null });
   });
   it("offers nothing when nothing repeats", () => {
-    expect(pickSuggestion(undefined, [user("하나"), user("둘")])).toBeNull();
+    expect(pickSuggestion({}, [user("하나"), user("둘")])).toBeNull();
+  });
+});
+
+describe("putAway", () => {
+  it("keeps a chat's last reply and all its frequent lines", () => {
+    const one = { text: "머지해줘", reply: "m1" };
+    putAway("agent:x", one);
+    putAway("agent:x", { text: "확인", reply: null });
+    putAway("agent:x", { text: "계속", reply: null });
+    expect(isPutAway("agent:x", one)).toBe(true);
+    expect(isPutAway("agent:x", { ...one, reply: "m2" })).toBe(false);
+    expect(isPutAway("agent:x", { text: "확인", reply: null })).toBe(true);
+    expect(isPutAway("agent:x", { text: "계속", reply: null })).toBe(true);
+    expect(isPutAway("agent:y", one)).toBe(false);
   });
 });
 

@@ -275,7 +275,7 @@ export function App() {
     const bot = crew.currentAgent;
     if (!suggestOn || !bot || crew.selectedKind !== "agent") return null;
     if (bot.status === "working" || bot.status === "blocked" || bot.asking) return null;
-    return pickSuggestion(bot.suggest, crew.messagesFor === bot.id ? crew.messages : []);
+    return pickSuggestion(bot, crew.messagesFor === bot.id ? crew.messages : []);
   }, [suggestOn, crew.currentAgent, crew.selectedKind, crew.messages, crew.messagesFor]);
   // `focus` is the run that was clicked, flashed where it sits; the panel
   // opens at the bottom. A search hit is opened on instead (`openAtFocus`).

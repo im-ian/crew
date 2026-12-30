@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useReducer, useRef, useState } from "react";
 import type { AgentInfo, EditResult, Group, Kind, Skill, SkillUse } from "../types";
 import { api } from "../api";
 import { useT } from "../LocaleContext";
@@ -31,6 +31,7 @@ import { fileExt, FILE_DROP } from "../answerFiles";
 import { enterAction, enterBreaksLine, enterHint, useEnterBreaksLine } from "../composerEnter";
 import { fitInput, focusWentToCard, foldInput } from "../composerFit";
 import { GroupChip, MentionChip } from "./MentionChip";
+import { isPutAway, putAway, type Suggestion } from "../nextSay";
 import { MentionMenu } from "./MentionMenu";
 import {
   appendEditorText,
@@ -118,7 +119,7 @@ type Props = {
    * chip on a phone. The window leaves it null while the bot works, a card is
    * open, or the setting is off.
    */
-  suggest?: string | null;
+  suggest?: Suggestion | null;
 };
 
 type Mention = { start: number; query: string };
@@ -189,10 +190,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [empty, setEmpty] = useState(true);
-  // The suggestion Esc put away: it stays away until a different one comes.
-  const [dismissed, setDismissed] = useState<string | null>(null);
-  // The suggestion just sent: not offered again until the bot has answered.
-  const [spent, setSpent] = useState<string | null>(null);
+  // What Esc put away is kept by chat (`nextSay`); this draws the box again.
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  // A message just went to this chat, and the bot is not at work on it yet:
+  // what was offered then is not offered again until it is.
+  const [spent, setSpent] = useState<{ chat: string; reply: string | null } | null>(null);
   const sendingRef = useRef(false);
   const [slash, setSlash] = useState<Mention | null>(null);
   const [slashIdx, setSlashIdx] = useState(0);
@@ -955,13 +957,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   // The bot working again is the answer the sent suggestion was waiting for.
   useEffect(() => {
-    if (busy || watching) setSpent(null);
-  }, [busy, watching]);
+    if (busy || watching) setSpent((was) => (was?.chat === chatKey ? null : was));
+  }, [busy, watching, chatKey]);
+  // A newer reply's is not the one that was sent. A frequent line of the
+  // user's has no reply to tell it by, so it waits for the bot.
+  const justSent = !!suggest && spent?.chat === chatKey && (suggest.reply === null || suggest.reply === spent.reply);
 
   // Offered on an empty box only: the first typed letter takes it away.
   const offered =
-    suggest && empty && dismissed !== suggest && spent !== suggest && !previewNote && !previewRegions && !editing && !replies.length && attaches.length === 0 && !busy && !watching && !drawing
-      ? suggest
+    suggest && empty && !isPutAway(chatKey, suggest) && !justSent && !previewNote && !previewRegions && !editing && !replies.length && attaches.length === 0 && !busy && !watching && !drawing
+      ? suggest.text
       : null;
 
   const mentionOpen = !!mention && menuCount > 0;
@@ -1059,7 +1064,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     };
     el.innerHTML = "";
     drafts.current.delete(key);
-    setSpent(suggest);
+    if (!busy && !watching) setSpent({ chat: key, reply: suggest?.reply ?? null });
     setMention(null);
     setAttaches([]);
     setUploadErrors([]);
@@ -1552,7 +1557,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               }
               if (e.key === "Escape") {
                 e.preventDefault();
-                setDismissed(offered);
+                if (suggest) putAway(chatKey, suggest);
+                redraw();
                 return;
               }
             }

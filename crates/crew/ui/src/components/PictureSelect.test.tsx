@@ -491,7 +491,7 @@ describe("regions on a picture", () => {
             selected="a"
             selectedKind="agent"
             placeholder="메시지"
-            suggest="머지해줘"
+            suggest={{ text: "머지해줘", reply: "m1" }}
             onSend={async (raw) => {
               sent.push(raw);
               return true;
