@@ -2,8 +2,10 @@
 //!
 //! A bot ends a reply with `[crew next: <words>]` (`rows::next_say`). The
 //! daemon takes the words off as the reply is sealed and keeps the newest one
-//! here, so a window and a phone both get it with the bot's info. A reply with
-//! no such line clears it, and so does turning the setting off.
+//! here, so a window and a phone both get it with the bot's info. Only a reply
+//! the user sees in the bot's chat counts: one with no such line clears it, and
+//! one to a teammate leaves it. The user's own words clear it too, and turning
+//! the setting off hides it. In memory only: a restart of the daemon starts with none.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -43,30 +45,31 @@ pub fn unsee(agent: &str, raw: &str) {
     if let Ok(mut m) = pending().lock() {
         if let Some(seen) = m.get_mut(agent) {
             seen.truncate(seen.len().saturating_sub(gone));
+            if seen.is_empty() {
+                m.remove(agent);
+            }
         }
     }
 }
 
-/// The reply ended with no row of its own to seal: a marker was all of it, or
-/// all that came after a question card.
-pub fn on_no_reply(agent: &str) {
-    if pending().lock().is_ok_and(|m| m.get(agent).is_some_and(|seen| !seen.is_empty())) {
-        on_reply(agent, "");
-    }
-}
-
-/// A new turn starts: the suggestion of the reply before it is spent.
-pub fn forget(agent: &str) {
+/// A new turn starts. What the one before it left half said is gone; the
+/// suggestion on offer stays, since a turn for a teammate does not end it.
+pub fn begin(agent: &str) {
     if let Ok(mut m) = pending().lock() {
         m.remove(agent);
     }
+}
+
+/// The user said something to the bot: what was on offer is spent.
+pub fn spend(agent: &str) {
     if let Ok(mut m) = store().lock() {
         m.remove(agent);
     }
 }
 
-/// A sealed reply: remember the suggestion it carried (`raw` when its
-/// markers are still on it, else what `see` took), or forget the old one.
+/// A reply the user sees in the bot's chat is sealed: remember the suggestion
+/// it carried (`raw` when its markers are still on it, else what `see` took),
+/// or forget the old one.
 pub fn on_reply(agent: &str, raw: &str) {
     let seen = pending().lock().ok().and_then(|mut m| m.remove(agent)?.pop());
     let found = crate::rows::next_say(raw)
@@ -81,6 +84,15 @@ pub fn on_reply(agent: &str, raw: &str) {
                 m.remove(agent);
             }
         }
+    }
+}
+
+/// The reply ended with no row of its own to seal. A marker may still have
+/// been all of it, or all that came after a question card; else the turn said
+/// nothing, and the suggestion on offer stays.
+pub fn on_no_reply(agent: &str) {
+    if pending().lock().is_ok_and(|m| m.contains_key(agent)) {
+        on_reply(agent, "");
     }
 }
 
@@ -119,8 +131,13 @@ mod tests {
             see("b", "\n", false);
             on_reply("b", "끝냈어요.");
             assert_eq!(of("b").as_deref(), Some("머지해줘"));
-            // A turn with no words does not bring it back.
-            forget("b");
+            // A line half said when its turn ended is not the next turn's.
+            see("b", "[crew next: 끊긴 말]", false);
+            begin("b");
+            assert_eq!(of("b").as_deref(), Some("머지해줘"));
+            on_no_reply("b");
+            assert_eq!(of("b").as_deref(), Some("머지해줘"));
+            spend("b");
             assert_eq!(of("b"), None);
             on_reply("b", "답만 있어요.");
             assert_eq!(of("b"), None);

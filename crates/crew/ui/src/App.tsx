@@ -75,6 +75,8 @@ import { focusComposerOnTab, isTypingTarget, shortcutId, tabPlace } from "./shor
 import { fileViewTakesKey } from "./fileFind";
 import { BubbleMenu } from "./components/BubbleMenu";
 import { FileMenu } from "./components/FileMenu";
+import { BookmarksPane } from "./components/BookmarksPane";
+import { shownBookmarks, useBookmarkList, type BookmarkMemo } from "./bookmarkList";
 import { isWeb } from "./web";
 import { onOpenChat } from "./webPush";
 import { popoverIsOpen } from "./usePopover";
@@ -129,6 +131,10 @@ import {
 import { installWheelSwipe } from "./wheelSwipe";
 import type { AgentInfo } from "./types";
 import { markSkills } from "./skillLine";
+
+const NO_SPLIT: string[] = [];
+/** Shortcuts that act on the open chat. */
+const BEHIND_BOOKMARKS = new Set(["composer", "attach", "stop", "bottom", "approve", "deny"]);
 
 export function App() {
   const t = useT();
@@ -207,6 +213,9 @@ export function App() {
     const off = [installLongPress(), installSwipeReply(), installTapActions()];
     return () => off.forEach((stop) => stop());
   }, [touch]);
+  const bookmarkList = useBookmarkList(crew.bookmarksOpen, crew.agents, crew.bookmarkSaves);
+  const bookmarked = bookmarkList.items ? shownBookmarks(bookmarkList.items, crew.agents) : null;
+  const bookmarkMemo = useRef<BookmarkMemo>({ bot: null, query: "", scroll: 0 });
   const [renameId, setRenameId] = useState<string | null>(null);
   // A bot whose name its menu asked to edit, in its own sidebar row.
   const [renameBot, setRenameBot] = useState<string | null>(null);
@@ -562,6 +571,7 @@ export function App() {
     if (!id || !side) return;
     const c = crewRef.current;
     const open = c.selectedKind === "agent" ? c.selected : null;
+    c.closeBookmarks();
     setSplit(dropInto(viewRef.current, id, side, open));
     if (id !== open) c.selectAgent(id);
   }
@@ -780,7 +790,7 @@ export function App() {
           {
             web: isWeb(),
             composer:
-              c.selectedKind === "agent" && !!c.selected && c.currentAgent?.headless === true,
+              !c.bookmarksOpen && c.selectedKind === "agent" && !!c.selected && c.currentAgent?.headless === true,
             blocked: !!document.querySelector(
               ".modal.open, .overlay.open, .ctx.open, [data-popover-open]",
             ),
@@ -791,6 +801,12 @@ export function App() {
         return;
       }
       const typing = isTypingTarget(e.target);
+      // Esc leaves the bookmark list for the chat behind it.
+      if (e.key === "Escape" && c.bookmarksOpen && !typing && !popoverIsOpen()) {
+        e.preventDefault();
+        c.closeBookmarks();
+        return;
+      }
       // Esc on a question card (outside its text boxes) leaves it for the
       // composer; the card stays as it was. A side panel closes on the next Esc.
       if (
@@ -805,7 +821,7 @@ export function App() {
         composerRef.current.focus();
         return;
       }
-      if ((peek || file || leadPane) && e.key === "Escape") {
+      if (!c.bookmarksOpen && (peek || file || leadPane) && e.key === "Escape") {
         if (typing) return;
         e.preventDefault();
         touchPanels();
@@ -822,6 +838,8 @@ export function App() {
       const id = shortcutId(e, typing);
       // The composer sends with ⌘⇧↩. Anywhere else the key keeps its own use.
       if (!id || id === "steer") return;
+      // Keys for the open chat do nothing while the bookmark list covers it.
+      if (c.bookmarksOpen && BEHIND_BOOKMARKS.has(id)) return;
       if (helpOpen && id !== "help") return;
       e.preventDefault();
       if (id === "help") {
@@ -1138,7 +1156,7 @@ export function App() {
         groups={crew.groups}
         ungrouped={crew.ungrouped}
         order={crew.order}
-        selected={crew.selected}
+        selected={crew.bookmarksOpen ? null : crew.selected}
         selectedKind={crew.selectedKind}
         query={crew.query}
         searchHits={
@@ -1161,7 +1179,7 @@ export function App() {
         onCreateMenu={crew.showCreateMenu}
         onSplitMenu={mobile ? undefined : crew.showSplitMenu}
         splitDir={view?.dir ?? null}
-        splitShown={splitShown}
+        splitShown={crew.bookmarksOpen ? NO_SPLIT : splitShown}
         onChatDrag={onChatDrag}
         onAgentCtx={(e, id) => crew.showCtx(e, id, "agent")}
         onGroupCtx={(e, id) => crew.showCtx(e, id, "group")}
@@ -1196,11 +1214,22 @@ export function App() {
         }}
         templatesOpen={templatesOpen}
         drawer={mobile}
+        bookmarks={bookmarked?.length ?? 0}
+        bookmarksOpen={crew.bookmarksOpen}
+        onOpenBookmarks={() => {
+          setRailOpen(false);
+          crew.openBookmarks();
+        }}
       />
       <main
         ref={mainRef}
         className={
-          [(peekOpen || fileOpen || leadOpen) && "has-peek", chatWidth === "narrow" && "narrow-chat"]
+          [
+            crew.bookmarksOpen
+              ? "is-bookmarks"
+              : (peekOpen || fileOpen || leadOpen) && "has-peek",
+            chatWidth === "narrow" && "narrow-chat",
+          ]
             .filter(Boolean)
             .join(" ") || undefined
         }
@@ -1296,6 +1325,20 @@ export function App() {
             </div>
           ) : null}
         </div>
+        {crew.bookmarksOpen ? (
+          <BookmarksPane
+            items={bookmarked}
+            failed={bookmarkList.failed}
+            onRetry={bookmarkList.retry}
+            agents={crew.agents}
+            groups={crew.groups}
+            memo={bookmarkMemo.current}
+            phone={mobile}
+            onOpen={(agent, id) => crew.selectAgent(agent, id)}
+            onRemove={(item) => crew.setBookmark(item.agent, item.id, false, item.part)}
+            onOpenRail={mobile ? () => setRailOpen(true) : undefined}
+          />
+        ) : null}
         <SelectToolbar composerRef={composerRef} typeToQuote={typeToQuote} />
         {dropHint ? (
           <div className="split-drop" data-dir={dropHint.dir} data-slot={dropHint.slot} />

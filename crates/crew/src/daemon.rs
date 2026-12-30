@@ -1543,6 +1543,7 @@ fn approve_agent(id: &str, allow: bool, always: bool) -> anyhow::Result<()> {
     crate::transcript::set_approval(id, &msg.id, state);
     set_live_status(id, AgentStatus::Idle);
     if allow {
+        crate::suggest::spend(id);
         let origin = get_origin(id).unwrap_or_else(TurnOrigin::user);
         // What waited on the blocked turn waits on the turn that goes on, even
         // when that one has to queue behind the CLI's exit.
@@ -4427,6 +4428,10 @@ fn start_delivery(
         .into_iter()
         .chain(joined_ids.iter().map(String::as_str))
         .any(|row| crate::transcript::is_user_line(id, row));
+    // A turn this line cut off may have left one after the line was sent.
+    if from_user {
+        crate::suggest::spend(id);
+    }
     let waiting = team_held().lock().is_ok_and(|set| set.contains(id));
     let prev_asked = note_asked_while_waiting(id, from_user && waiting);
     // Before the CLI can print. A line that arrives first has to land on this
@@ -26557,6 +26562,149 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
                 assert_eq!(listed.preview.as_deref(), Some("끝냈어요."), "{id}");
                 remove_agent(id).unwrap();
             }
+        });
+    }
+
+    /// A bot that answers with a suggestion taken from its prompt: `제안(글)`
+    /// ends its reply with `[crew next: 글]`. `제안 없이` answers with none,
+    /// `조용히` uses a tool and says nothing, and `오류` fails.
+    fn suggesting_bot(id: &str) {
+        fake_bot_running(id, r#"next=$(printf '%s' "$last" | sed -n 's/.*제안(\([^)]*\)).*/\1/p' | tail -1)
+line() { printf '%s\n' "$1"; }
+say() { line "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}}"; }
+line '{"type":"system","subtype":"init","session_id":"s1"}'
+case "$last" in
+*오류*) line '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}'; exit 1 ;;
+*조용히*) line '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}' ;;
+*) if [ -n "$next" ]; then say "답이에요.\\n[crew next: $next]"; else say '답이에요.'; fi ;;
+esac
+line '{"type":"result","subtype":"success","is_error":false,"result":""}'"#);
+        wait_idle(id);
+    }
+
+    fn suggested(id: &str) -> Option<String> {
+        list_agents().into_iter().find(|a| a.id == id).and_then(|a| a.suggest)
+    }
+
+    /// A turn of `id` that starts as `how` says, run to its end.
+    fn turn_as(how: &str, id: &str, mate: &str, text: &str) {
+        match how {
+            "user" => send_agent(id, text).unwrap(),
+            // Asked by a teammate: the reply goes to the side chat.
+            "tell" => tell_agent_origin(mate, id, text, None, false, &mut VecDeque::new()).unwrap(),
+            // The teammate's answer to what `id` asked: the reply is the user's.
+            "handoff" => {
+                let wake = TurnOrigin { from: mate.into(), ..TurnOrigin::default() };
+                submit_delivery(id, &crate::protocol::handoff_envelope(mate, text), true, None, wake).unwrap();
+            }
+            "routine" => {
+                let row = crate::transcript::push_routine(id, "아침", text);
+                submit_delivery(id, &crate::protocol::routine_envelope("아침", text), true, Some(row.id), TurnOrigin::routine("아침")).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        wait_idle(id);
+    }
+
+    /// The input box offers what the bot last said to the user. A reply the
+    /// user's chat shows changes it, whoever started the turn. One that goes to
+    /// a teammate, and a turn that says nothing, leave it, unless the user
+    /// spoke: then the old one is spent.
+    #[test]
+    fn the_suggestion_is_the_last_reply_the_user_sees() {
+        paths::testing::with_home("next-for-user", || {
+            crate::transcript::set_seal_hook(on_assistant_sealed);
+            let [bot, mate] = ["bot", "mate"].map(test_id);
+            claude_bot(&mate);
+            headless_status(&mate, AgentStatus::Working);
+            suggesting_bot(&bot);
+            for (how, text, want) in [
+                ("tell", "제안(새 말)", Some("앞 말")),
+                ("tell", "제안 없이", Some("앞 말")),
+                ("tell", "조용히", Some("앞 말")),
+                ("tell", "오류", Some("앞 말")),
+                ("handoff", "제안(새 말)", Some("새 말")),
+                ("handoff", "제안 없이", None),
+                ("handoff", "조용히", Some("앞 말")),
+                ("handoff", "오류", Some("앞 말")),
+                ("routine", "제안(새 말)", Some("새 말")),
+                ("routine", "제안 없이", None),
+                ("routine", "조용히", Some("앞 말")),
+                ("user", "제안(새 말)", Some("새 말")),
+                ("user", "제안 없이", None),
+                ("user", "조용히", None),
+                ("user", "오류", None),
+            ] {
+                turn_as("user", &bot, &mate, "제안(앞 말)");
+                assert_eq!(suggested(&bot).as_deref(), Some("앞 말"), "before {how}, {text}");
+                turn_as(how, &bot, &mate, text);
+                assert_eq!(suggested(&bot).as_deref(), want, "{how}, {text}");
+                assert!(crate::transcript::messages(&bot).iter().all(|m| !m.text.contains("crew next")), "{how}, {text}");
+            }
+            part(&[&bot, &mate]);
+        });
+    }
+
+    /// A group's lead has teammates' lines waiting most of the time. They, and
+    /// a routine's, are not the user's next words: what it says to the user is
+    /// still followed by its suggestion, which their turns then leave.
+    #[test]
+    fn teammates_waiting_lines_do_not_hide_the_suggestion() {
+        paths::testing::with_home("next-mates-wait", || {
+            let [bot, mate] = ["bot", "mate"].map(test_id);
+            claude_bot(&mate);
+            headless_status(&mate, AgentStatus::Working);
+            suggesting_bot(&bot);
+            turn_as("user", &bot, &mate, "제안 없이");
+            headless_status(&bot, AgentStatus::Working);
+            tell_agent_origin(&mate, &bot, "제안(팀원 말)", None, false, &mut VecDeque::new()).unwrap();
+            let row = crate::transcript::push_routine(&bot, "아침", "조용히");
+            submit_delivery(&bot, &crate::protocol::routine_envelope("아침", "조용히"), true, Some(row.id), TurnOrigin::routine("아침")).unwrap();
+            assert_eq!(crate::transcript::queued_rows(&bot).len(), 2);
+            crate::transcript::begin_turn(&bot);
+            crate::transcript::on_assistant_delta(&bot, "끝냈어요.\n[crew next: 머지해줘]");
+            crate::transcript::end_turn(&bot);
+            assert_eq!(suggested(&bot).as_deref(), Some("머지해줘"));
+            headless_status(&bot, AgentStatus::Idle);
+            pump_inbox(&bot);
+            eventually(Duration::from_secs(5), "the lines never went", || {
+                crate::transcript::queued_rows(&bot).is_empty() && !agent_busy(&bot).unwrap()
+            });
+            assert_eq!(suggested(&bot).as_deref(), Some("머지해줘"));
+            part(&[&bot, &mate]);
+        });
+    }
+
+    /// The user's words end the suggestion at once, also when the bot is busy
+    /// and they wait. What the turn under way suggests then is not offered:
+    /// the user has said what comes next.
+    #[test]
+    fn the_users_words_spend_the_suggestion_at_once() {
+        paths::testing::with_home("next-spent", || {
+            let bot = test_id("bot");
+            suggesting_bot(&bot);
+            turn_as("user", &bot, "", "제안(앞 말)");
+            assert_eq!(suggested(&bot).as_deref(), Some("앞 말"));
+            // On a teammate's turn, which leaves it.
+            headless_status(&bot, AgentStatus::Working);
+            assert_eq!(suggested(&bot).as_deref(), Some("앞 말"));
+            send_agent(&bot, "제안 없이").unwrap();
+            assert_eq!(suggested(&bot), None, "the line waits, and the old one is spent");
+            crate::transcript::begin_turn(&bot);
+            crate::transcript::on_assistant_delta(&bot, "이전 일 끝.\n[crew next: 늦은 말]");
+            crate::transcript::end_turn(&bot);
+            assert_eq!(suggested(&bot), None, "offered under a line that already waits");
+            headless_status(&bot, AgentStatus::Idle);
+            pump_inbox(&bot);
+            wait_idle(&bot);
+            assert_eq!(suggested(&bot), None);
+
+            // A line that cuts a reply off, whose suggestion had come already.
+            turn_as("user", &bot, "", "제안(앞 말)");
+            crate::suggest::on_reply(&bot, "[crew next: 끊긴 답의 말]");
+            turn_as("user", &bot, "", "조용히");
+            assert_eq!(suggested(&bot), None);
+            remove_agent(&bot).unwrap();
         });
     }
 
