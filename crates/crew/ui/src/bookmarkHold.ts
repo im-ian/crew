@@ -1,7 +1,17 @@
+import { decodePathPercents } from "./markdown";
 import type { AgentInfo, BookmarkPart } from "./types";
 
+/**
+ * Whether two spellings are one picture. The daemon keeps a path as the message
+ * writes it, and a rendered picture may hold it with escapes; it compares them
+ * with the escapes undone, so the window does too.
+ */
+export function samePicture(a: string, b: string): boolean {
+  return decodePathPercents(a) === decodePathPercents(b);
+}
+
 const samePart = (a: BookmarkPart, b: BookmarkPart) =>
-  a.kind === "card" ? b.kind === "card" : b.kind === "image" && a.path === b.path;
+  a.kind === "card" ? b.kind === "card" : b.kind === "image" && samePicture(a.path, b.path);
 
 /** Whether `a` marks message `id`, or that part of it. */
 export function isMarked(a: AgentInfo, id: string, part?: BookmarkPart): boolean {
@@ -41,7 +51,7 @@ export function holdMarks() {
     /** Call as a list is asked for; pass the answer to `apply`. */
     ask: () => ++clock,
     press(agent: string, id: string, on: boolean, part?: BookmarkPart) {
-      const key = JSON.stringify([agent, id, part?.kind, part?.kind === "image" ? part.path : null]);
+      const key = JSON.stringify([agent, id, part?.kind, part?.kind === "image" ? decodePathPercents(part.path) : null]);
       const turn = ++clock;
       // `saved` is what the daemon last said it holds.
       const entry = held.get(key) ?? { agent, id, part, on, saved: !on, turn, done: null };

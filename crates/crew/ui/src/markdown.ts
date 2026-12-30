@@ -633,7 +633,7 @@ function writtenLocalPath(src: string, baseDir?: string): string | null {
  * A run of escapes is decoded whole: when those bytes are not UTF-8, the run
  * stays as written. One pass: `%2520` is the characters `%20`, not a space.
  */
-function decodePathPercents(path: string): string {
+export function decodePathPercents(path: string): string {
   return path.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
     try {
       return decodeURIComponent(run);
