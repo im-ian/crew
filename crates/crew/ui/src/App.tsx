@@ -76,7 +76,7 @@ import { fileViewTakesKey } from "./fileFind";
 import { BubbleMenu } from "./components/BubbleMenu";
 import { FileMenu } from "./components/FileMenu";
 import { BookmarksPane } from "./components/BookmarksPane";
-import { shownBookmarks, useBookmarkList, type BookmarkMemo } from "./bookmarkList";
+import { bookmarkLines, shownBookmarks, useBookmarkList, type BookmarkMemo } from "./bookmarkList";
 import { isWeb } from "./web";
 import { onOpenChat } from "./webPush";
 import { popoverIsOpen } from "./usePopover";
@@ -1215,7 +1215,7 @@ export function App() {
         }}
         templatesOpen={templatesOpen}
         drawer={mobile}
-        bookmarks={bookmarked?.length ?? 0}
+        bookmarks={bookmarkLines(bookmarked ?? []).length}
         bookmarksOpen={crew.bookmarksOpen}
         onOpenBookmarks={() => {
           setRailOpen(false);
@@ -1333,6 +1333,7 @@ export function App() {
             onRetry={bookmarkList.retry}
             agents={crew.agents}
             groups={crew.groups}
+            remotes={crew.remotes}
             memo={bookmarkMemo.current}
             phone={mobile}
             onOpen={(agent, id, part) => crew.selectAgent(agent, id, true, part ?? null)}

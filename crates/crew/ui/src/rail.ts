@@ -51,6 +51,18 @@ export function numberDuplicateNames<T extends Named>(items: T[]): void {
   }
 }
 
+/**
+ * The number each of those bots carries, by id; a lone name has none. Takes
+ * one numbering space at a time: the local list, or one router's section.
+ */
+export function duplicateOrdinals(
+  agents: readonly { id: string; name?: string }[],
+): Map<string, number> {
+  const items: Named[] = agents.map((a) => ({ id: a.id, name: a.name || a.id, kind: "agent" }));
+  numberDuplicateNames(items);
+  return new Map(items.flatMap((i) => (i.ordinal ? [[i.id, i.ordinal]] : [])));
+}
+
 /** Width of the rail when it shows only faces. */
 export const RAIL_FOLDED = 72;
 

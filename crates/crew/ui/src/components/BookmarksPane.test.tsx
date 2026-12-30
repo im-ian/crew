@@ -32,6 +32,8 @@ let asked: [string, Record<string, unknown>][] = [];
 let marks: Record<string, string[]> = {};
 let listFails = false;
 let cards: string[] = [];
+// The file names of the pictures bookmarked in one message of "impl".
+let shots: string[] = [];
 let bots: [string, string][] = [];
 let folders: [string, string[]][] = [];
 
@@ -53,7 +55,10 @@ const person = (id: string, name: string) => ({
   last_ts: 1,
   preview: "",
   bookmarks: marks[id] ?? [],
-  bookmarked_parts: cards.includes(id) ? [{ id: "c1", part: { kind: "card" } }] : [],
+  bookmarked_parts: [
+    ...(cards.includes(id) ? [{ id: "c1", part: { kind: "card" } }] : []),
+    ...(id === "impl" ? shots.map((n) => ({ id: "p1", part: { kind: "image", path: `/shots/${n}` } })) : []),
+  ],
 });
 
 beforeEach(() => {
@@ -61,6 +66,7 @@ beforeEach(() => {
   marks = { impl: ["m1"], rev: ["r1", "r2"] };
   listFails = false;
   cards = [];
+  shots = [];
   bots = [["impl", "구현"], ["rev", "리뷰어"]];
   folders = [["Crew", ["impl", "rev"]]];
   localStorage.clear();
@@ -107,6 +113,11 @@ beforeEach(() => {
         case "bookmarks":
           if (listFails) return Promise.reject(new Error("daemon"));
           return [
+            ...shots.map((name) => ({
+              ...{ agent: "impl", id: "p1", mine: false, ts: NOW, at: 5, preview: "" },
+              ...{ attachment: "image", name, path: `/shots/${name}` },
+              ...{ part: { kind: "image", path: `/shots/${name}` } },
+            })),
             ...rows.filter((r) => marks[r.agent]?.includes(r.id)),
             ...cards.map((agent) => ({
               ...{ agent, id: "c1", mine: false, ts: NOW, at: 4, preview: "" },
@@ -115,6 +126,11 @@ beforeEach(() => {
           ];
         case "set_bookmark": {
           const agent = a.agent as string;
+          const part = a.part as { kind: string; path: string } | undefined;
+          if (part?.kind === "image") {
+            shots = shots.filter((n) => `/shots/${n}` !== part.path);
+            return null;
+          }
           marks[agent] = (marks[agent] ?? []).filter((x) => x !== a.id);
           if (a.on) marks[agent].push(a.id as string);
           return null;
@@ -237,6 +253,42 @@ describe("the bookmark list", () => {
     });
   });
 
+  it("shows one message's pictures as one line and takes them all off", async () => {
+    shots = ["a.png", "b.png", "c.png", "d.png", "e.png"];
+    await start();
+    expect($(".rail-bookmarks-count").textContent).toBe("4");
+    await open();
+    expect(all(".bm-row")).toHaveLength(4);
+    expect(all(".bm-tabs button").map((b) => b.textContent)).toEqual(["모든 봇4", "구현2", "리뷰어2"]);
+    expect(all(".bm-shot").map((b) => b.title)).toEqual(["a.png", "b.png", "c.png", "d.png"]);
+    expect($(".bm-shot-more").textContent).toBe("+1");
+    expect($(".bm-album .bm-attach-name").textContent).toBe("사진 5장");
+    // A name past the pictures drawn still finds the line.
+    await type($<HTMLInputElement>(".bm-search input"), "e.png");
+    expect(all(".bm-row")).toHaveLength(1);
+    await press($(".bm-remove"));
+    expect(
+      asked.filter(([c]) => c === "set_bookmark").map(([, a]) => (a.part as { path: string }).path),
+    ).toEqual(["a", "b", "c", "d", "e"].map((n) => `/shots/${n}.png`));
+    await type($<HTMLInputElement>(".bm-search input"), "");
+    expect(all(".bm-row")).toHaveLength(3);
+    expect($(".rail-bookmarks-count").textContent).toBe("3");
+  });
+
+  it("names a single picture by its file, and opens the chat from a picture of several", async () => {
+    shots = ["a.png"];
+    await start();
+    await open();
+    expect($(".bm-attach-name").textContent).toBe("a.png");
+    expect(document.querySelector(".bm-album")).toBeNull();
+    await press($(".rail-bookmarks"));
+    shots = ["a.png", "b.png"];
+    await settle(2600);
+    await open();
+    await press(all(".bm-shot")[1]);
+    expect(document.querySelector(".bm-pane")).toBeNull();
+  });
+
   it("follows a change made in another window", async () => {
     marks = { impl: ["m1"] };
     await start();
@@ -300,17 +352,26 @@ describe("the bookmark list", () => {
 
   it.each([
     ["in two groups", [["Crew", ["impl"]], ["Acorn", ["rev"]]], ["Acorn · 구현", "Crew · 구현"]],
-    ["in one group", [["Crew", ["impl", "rev"]]], ["Crew · 구현", "Crew · 구현"]],
+    ["in one group", [["Crew", ["impl", "rev"]]], ["Crew · 구현 #2", "Crew · 구현 #1"]],
     ["one of them loose", [["Crew", ["impl"]]], ["구현", "Crew · 구현"]],
+    ["both loose", [], ["구현 #2", "구현 #1"]],
   ] as [string, [string, string[]][], string[]][])("adds the group to bots of one name %s", async (_, groups, labels) => {
+    // In one group the two read the same, so each also takes its sidebar number.
     bots = [["impl", "구현"], ["rev", "구현"]];
     folders = groups;
     await start();
     await open();
-    expect(tabNames()).toEqual(["모든 봇3", `${labels[0]}2`, `${labels[1]}1`]);
+    // The number sits against the name on screen, with a space when read out.
+    const seen = labels.map((label) => label.replace(" #", "#"));
+    expect(tabNames()).toEqual(["모든 봇3", `${seen[0]}2`, `${seen[1]}1`]);
     expect(spoken()).toEqual([null, `${labels[0]} 2`, `${labels[1]} 1`]);
     expect(all(".bm-tabs .bm-tab-face")).toHaveLength(2);
     expect(all(".bm-row .bm-name").map((e) => e.title)).toEqual([labels[0], labels[1], labels[0]]);
+    // The list's numbers are the sidebar's own.
+    const marked = labels.filter((label) => label.includes(" #")).length;
+    const inSidebar = all(".rail-row .name-ordinal").map((e) => e.textContent);
+    expect(inSidebar.slice().sort()).toEqual(["#1", "#2"]);
+    expect(all(".bm-tabs .name-ordinal").map((e) => e.textContent)).toEqual(marked ? ["#2", "#1"] : []);
   });
 
   it("keeps a lone name short, says its group to hover and readers, and finds by it", async () => {
