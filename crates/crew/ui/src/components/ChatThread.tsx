@@ -145,6 +145,8 @@ import { RegionBadgeContext, RegionNotes } from "./RegionNotes";
 import { ReplyQuotes } from "./ReplyQuotes";
 import { BookmarkButton, BookmarkMark, BookmarkProvider, CardRow, ShotMarks, useBookmark, useCardBookmark } from "./Bookmarks";
 import { CopyButton } from "./CopyButton";
+import { ForwardButton, ForwardContext } from "./Forward";
+import { forwardsOf, type Forward as Forwarded } from "../forward";
 import { MdBody } from "./MdBody";
 import { ChoiceCompare } from "./ChoiceCompare";
 import { AnswerImages, ChoiceImages, ChoiceThumb, FileChip, questionShots } from "./ChoiceMedia";
@@ -352,6 +354,8 @@ type Props = {
   outsideAskId?: string | null;
   /** The chat is split in two. Turning it on or off rebuilds the box around the thread. */
   split?: boolean;
+  /** Forwards a message of this chat: the app asks which bot gets it. */
+  onForward?: (forwards: Forwarded[]) => void;
   /** Bookmarks a message of this chat or a part of it, or takes the bookmark off. */
   onBookmark?: (id: string, on: boolean, part?: BookmarkPart) => void;
 };
@@ -397,6 +401,7 @@ function ChatThreadView({
   outsideAskId = null,
   split = false,
   onBookmark,
+  onForward,
 }: Props) {
   const { locale } = useLocale();
   const ref = useRef<HTMLDivElement>(null);
@@ -493,6 +498,29 @@ function ChatThreadView({
   const empty = !direct && placeholders.length === 0;
   const typingId = placeholders[0] ? "working-" + placeholders[0].id : null;
   const typingFrom = new Set(placeholders.map((agent) => agent.id));
+  // Read at the press, so a new line does not redraw every balloon's buttons.
+  const latestForward = useRef({ messages, onForward });
+  latestForward.current = { messages, onForward };
+  const forwardChat = onForward && selectedKind === "agent" ? selected : null;
+  const unfinished =
+    streaming && lastVisible?.role === "assistant" && !typingFrom.has(lastVisible.from)
+      ? lastVisible.id
+      : null;
+  const forwarding = useMemo(
+    () =>
+      forwardChat
+        ? {
+            unfinished,
+            forward: (id: string) => {
+              const { messages, onForward } = latestForward.current;
+              const message = messages.find((m) => m.id === id);
+              const list = message ? forwardsOf(message, forwardChat) : [];
+              if (list.length) onForward?.(list);
+            },
+          }
+        : null,
+    [forwardChat, unfinished],
+  );
   // Work another bot asked for shows the bot on its wait balloon under that
   // run, which draws its own face; that is the one place for it then, so
   // the latest answer above does not show the bot a second time.
@@ -1231,6 +1259,7 @@ function ChatThreadView({
   return (
     <PictureAlbumProvider album={album}>
     <AnswerEnterContext.Provider value={enterSends}>
+    <ForwardContext.Provider value={forwarding}>
     <BookmarkProvider agent={currentAgent} onSet={onBookmark}>
     <div className="thread-wrap">
       <div
@@ -1310,6 +1339,7 @@ function ChatThreadView({
       />
     </div>
     </BookmarkProvider>
+    </ForwardContext.Provider>
     </AnswerEnterContext.Provider>
     </PictureAlbumProvider>
   );
@@ -5337,6 +5367,7 @@ export function MsgActions({
       {onReply ? <ReplyButton onClick={onReply} /> : null}
       {onReply && id ? <BookmarkButton id={id} pictures={pictures} /> : null}
       {rate}
+      {onReply && id ? <ForwardButton id={id} /> : null}
     </div>
   );
 }

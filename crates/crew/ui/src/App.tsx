@@ -22,6 +22,8 @@ import { SettingsPane } from "./components/SettingsPane";
 import { SkillsPane } from "./components/SkillsPane";
 import { ShortcutHelp } from "./components/ShortcutHelp";
 import { QuickSwitcher } from "./components/QuickSwitcher";
+import { ForwardLabel } from "./components/Forward";
+import type { Forward } from "./forward";
 import { loadRecent, pushRecent, saveRecent } from "./quickSwitch";
 import { Sidebar } from "./components/Sidebar";
 import { HeldStrip } from "./components/HeldStrip";
@@ -223,6 +225,8 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState(false);
   // ⌘K: the bot switcher.
   const [switchOpen, setSwitchOpen] = useState(false);
+  // A message being forwarded, while the user picks the bot that gets it.
+  const [forwarding, setForwarding] = useState<Forward[] | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
   // The skill a chat line asked for; the window opens on it.
@@ -379,7 +383,7 @@ export function App() {
   // Bot ids top to bottom as the sidebar stacks them, for the ⌘K list.
   const switchOrderIds = useMemo(
     () =>
-      switchOpen
+      switchOpen || forwarding
         ? chatOrder(
             { groups: crew.groups, ungrouped: crew.ungrouped, order: crew.order },
             crew.agents,
@@ -388,7 +392,7 @@ export function App() {
             loadRemoteLayout(),
           ).map((row) => row.id)
         : [],
-    [switchOpen, crew.groups, crew.ungrouped, crew.order, crew.agents, crew.remotes],
+    [switchOpen, forwarding, crew.groups, crew.ungrouped, crew.order, crew.agents, crew.remotes],
   );
   // Chats opened, newest first, for the ⌘K list.
   const [recent, setRecent] = useState<string[]>(loadRecent);
@@ -745,10 +749,11 @@ export function App() {
       // The drawing pad takes its own keys (Esc, ⌘Z, its tools).
       if (document.querySelector(".draw-sheet")) return;
       // The switcher takes its own keys. ⌘K again shuts it.
-      if (switchOpen) {
-        if (shortcutId(e, true) === "quick-switch") {
+      if (switchOpen || forwarding) {
+        if (shortcutId(e, true) === "quick-switch" || (forwarding && e.key === "Escape")) {
           e.preventDefault();
           setSwitchOpen(false);
+          setForwarding(null);
         }
         return;
       }
@@ -931,7 +936,7 @@ export function App() {
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [helpOpen, settingsOpen, skillsOpen, templatesOpen, switchOpen, peek, file, leadPane, leaveOpen, updateAsk]);
+  }, [helpOpen, settingsOpen, skillsOpen, templatesOpen, switchOpen, forwarding, peek, file, leadPane, leaveOpen, updateAsk]);
 
   /**
    * The island's Go, by its button or ⌘G. The bot may already be open behind a
@@ -1109,6 +1114,7 @@ export function App() {
           onLoadOlder={crew.loadOlder}
           outsideAskId={crew.outsideAskId}
           onReply={(target) => composerRef.current?.replyTo(target)}
+          onForward={setForwarding}
           onBookmark={
             crew.selectedKind === "agent" && crew.selected
               ? (msg, on, part) => crew.setBookmark(crew.selected!, msg, on, part)
@@ -1618,6 +1624,25 @@ export function App() {
         onError={crew.showError}
       />
       <ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
+      {forwarding ? (
+        <QuickSwitcher
+          agents={crew.agents}
+          groups={crew.groups}
+          order={switchOrderIds}
+          recent={recent}
+          current={openId}
+          forward={{
+            head: <ForwardLabel forward={forwarding[0]} agents={crew.agents} />,
+            phone: mobile,
+          }}
+          onPick={(id) => {
+            setForwarding(null);
+            composerRef.current?.forward(`agent:${id}`, forwarding);
+            crew.selectAgent(id);
+          }}
+          onClose={() => setForwarding(null)}
+        />
+      ) : null}
       {switchOpen ? (
         <QuickSwitcher
           agents={crew.agents}

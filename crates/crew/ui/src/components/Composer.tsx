@@ -24,6 +24,8 @@ import { PictureQuote } from "./PictureQuote";
 import { caretClientPoint, type CaretPoint } from "../caretPoint";
 import { droppedAttaches, type PathKind } from "../dropAttach";
 import { ReplyQuote, namedQuotes, quoteFrom } from "./ReplyQuote";
+import { ForwardLabel } from "./Forward";
+import { sameForward, type Forward } from "../forward";
 import { isWeb, uploadFailure, webUpload } from "../web";
 import { readFileData } from "../fileData";
 import { thumbSrc } from "../answerFiles";
@@ -62,6 +64,8 @@ export type ComposerHandle = {
    * or repeat the first jamo.
    */
   replyTo: (target: ReplyTarget, opts?: { focus?: boolean }) => void;
+  /** Adds forwarded messages to the draft of chat `key` (`agent:<id>`), which may not be open yet. */
+  forward: (key: string, list: Forward[]) => void;
   /**
    * Add the words that go with the quote just taken, once. Does not send, and
    * does not drop what is there. Nothing is added when that quote was refused.
@@ -124,7 +128,7 @@ type Props = {
 
 type Mention = { start: number; query: string };
 
-type Draft = { html: string; attaches: Attach[]; replies: ReplyTarget[] };
+type Draft = { html: string; attaches: Attach[]; replies: ReplyTarget[]; forwards: Forward[] };
 
 /** A waiting message open in the editor, and what was typed before it. */
 type Editing = { id: string; text: string; was: Draft };
@@ -216,6 +220,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   useEffect(() => {
     if (replies.length < MAX_REPLIES) setQuoteFull(false);
   }, [replies]);
+  // Messages forwarded to this chat, to go with what is written here.
+  const [forwards, setForwards] = useState<Forward[]>([]);
   const [editing, setEditing] = useState<Editing | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const plusRef = useRef<HTMLDivElement>(null);
@@ -261,6 +267,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       }
       if (opts?.focus !== false) queueMicrotask(focusEditor);
     },
+    forward(key: string, list: Forward[]) {
+      const add = (cur: Forward[]) => [...cur, ...list.filter((f) => !cur.some((was) => sameForward(was, f)))];
+      if (key === prevKey.current) {
+        forwardsRef.current = add(forwardsRef.current);
+        setForwards(forwardsRef.current);
+      } else {
+        // The chat is not open yet: it takes them with the rest of its draft.
+        const draft = drafts.current.get(key) ?? { html: "", attaches: [], replies: [], forwards: [] };
+        drafts.current.set(key, { ...draft, forwards: add(draft.forwards) });
+      }
+      queueMicrotask(focusEditor);
+    },
     appendText(extra: string) {
       const el = inputRef.current;
       if (!el || quoteRefused.current) return;
@@ -281,10 +299,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         html: isEditorEmpty(el) ? "" : el.innerHTML,
         attaches: attachRef.current,
         replies: repliesRef.current,
+        forwards: forwardsRef.current,
       };
       fillEditor(el, text, skills);
       setAttaches([]);
       setReplies(targets);
+      setForwards([]);
       setEditing({ id, text, was });
       setMention(null);
       setSlash(null);
@@ -651,6 +671,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   attachRef.current = attaches;
   const repliesRef = useRef(replies);
   repliesRef.current = replies;
+  const forwardsRef = useRef(forwards);
+  forwardsRef.current = forwards;
   const editingRef = useRef(editing);
   editingRef.current = editing;
 
@@ -662,8 +684,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       return;
     }
     const el = inputRef.current;
-    if ((el && !isEditorEmpty(el)) || attachRef.current.length || repliesRef.current.length) return;
+    if (
+      (el && !isEditorEmpty(el)) ||
+      attachRef.current.length ||
+      repliesRef.current.length ||
+      forwardsRef.current.length
+    )
+      return;
     if (el) el.innerHTML = snapshot.html;
+    forwardsRef.current = snapshot.forwards;
+    setForwards(snapshot.forwards);
     attachRef.current = snapshot.attaches;
     repliesRef.current = snapshot.replies;
     drafts.current.set(key, snapshot);
@@ -682,6 +712,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     // Read before the next render by a chat switch.
     attachRef.current = was.attaches;
     repliesRef.current = was.replies;
+    forwardsRef.current = was.forwards;
+    setForwards(was.forwards);
     editingRef.current = null;
     setAttaches(was.attaches);
     setReplies(was.replies);
@@ -751,12 +783,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     if (from && el) {
       const held = attachRef.current;
       const heldReplies = repliesRef.current;
-      if (isEditorEmpty(el) && !held.length && !heldReplies.length) drafts.current.delete(from);
-      else drafts.current.set(from, { html: el.innerHTML, attaches: held, replies: heldReplies });
+      const heldForwards = forwardsRef.current;
+      if (isEditorEmpty(el) && !held.length && !heldReplies.length && !heldForwards.length) drafts.current.delete(from);
+      else drafts.current.set(from, { html: el.innerHTML, attaches: held, replies: heldReplies, forwards: heldForwards });
     }
     const next = chatKey ? drafts.current.get(chatKey) : undefined;
     const nextAttaches = next?.attaches ?? [];
     const nextReplies = next?.replies ?? [];
+    const nextForwards = next?.forwards ?? [];
+    forwardsRef.current = nextForwards;
+    setForwards(nextForwards);
     // The draft report below reads these before the next render.
     attachRef.current = nextAttaches;
     repliesRef.current = nextReplies;
@@ -866,12 +902,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       const live =
         (!!el && !isEditorEmpty(el)) ||
         attachRef.current.length > 0 ||
-        repliesRef.current.length > 0;
+        repliesRef.current.length > 0 ||
+        forwardsRef.current.length > 0;
       if (live) ids.add(selected);
       else ids.delete(selected);
     }
     onDraftsRef.current?.([...ids].sort());
-  }, [attaches, replies, empty, editing, chatKey, selected, selectedKind]);
+  }, [attaches, replies, forwards, empty, editing, chatKey, selected, selectedKind]);
 
   useEffect(() => {
     fit();
@@ -965,7 +1002,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
 
   // Offered on an empty box only: the first typed letter takes it away.
   const offered =
-    suggest && empty && !isPutAway(chatKey, suggest) && !justSent && !previewNote && !previewRegions && !editing && !replies.length && attaches.length === 0 && !busy && !watching && !drawing
+    suggest && empty && !isPutAway(chatKey, suggest) && !justSent && !previewNote && !previewRegions && !editing && !replies.length && !forwards.length && attaches.length === 0 && !busy && !watching && !drawing
       ? suggest.text
       : null;
 
@@ -974,7 +1011,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   const photos = attaches.filter((a) => a.preview && (a.image || a.media === "video"));
   const files = attaches.filter((a) => !a.preview || (!a.image && a.media !== "video"));
 
-  const chips = replies.length > 0 || files.length > 0;
+  const chips = replies.length > 0 || forwards.length > 0 || files.length > 0;
   const named = namedQuotes(replies.map((quote) => quote.from));
 
   const submit = async () => {
@@ -991,7 +1028,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     let raw = [text, files.join("\n")].filter(Boolean).join("\n\n");
     // An empty box with a suggestion sends the suggestion. Boxes on the open
     // picture go instead, even when the whole-picture note was left empty.
-    if (!raw.trim() && !(previewMark()?.regions.length)) {
+    if (!raw.trim() && !forwards.length && !(previewMark()?.regions.length)) {
       if (!offered) return;
       raw = offered;
     }
@@ -1061,6 +1098,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       html: el.innerHTML,
       attaches: attachRef.current,
       replies: repliesRef.current,
+      forwards: forwardsRef.current,
     };
     el.innerHTML = "";
     drafts.current.delete(key);
@@ -1069,6 +1107,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     setAttaches([]);
     setUploadErrors([]);
     setReplies([]);
+    setForwards([]);
     setEmpty(true);
     fit();
     let accepted = false;
@@ -1116,7 +1155,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         className={
           "composer-box" +
           (attaches.length ? " has-attach" : "") +
-          (replies.length || editing ? " has-reply" : "") +
+          (replies.length || forwards.length || editing ? " has-reply" : "") +
           (chips ? " has-chips" : "") +
           (dropHover ? " is-drop" : "")
         }
@@ -1211,7 +1250,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
         {chips ? (
           <ChipRow
             draft={`${chatKey} ${editing?.id ?? ""}`}
-            ids={[...replies.map(quoteKey), ...files.map((a) => a.id), ...photos.map((a) => a.id)]}
+            ids={[...replies.map(quoteKey), ...forwards.map((f) => `${f.chat}:${f.id}`), ...files.map((a) => a.id), ...photos.map((a) => a.id)]}
           >
             {replies.map((quote, i) => {
               const picture =
@@ -1248,7 +1287,21 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 </div>
               );
             })}
-            {replies.length && attaches.length ? <span className="chip-row-sep" aria-hidden="true" /> : null}
+            {forwards.map((forward, i) => (
+              <div className="reply-draft forward-draft" data-chip key={`${forward.chat}:${forward.id}`}>
+                <ForwardLabel forward={forward} agents={agents} />
+                <button
+                  type="button"
+                  className="reply-bar-close"
+                  title={t("forward.remove")}
+                  aria-label={t("forward.remove")}
+                  onClick={() => setForwards(forwards.filter((_, j) => j !== i))}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+            {(replies.length || forwards.length) && attaches.length ? <span className="chip-row-sep" aria-hidden="true" /> : null}
             {files.map((a) => a.pasted !== undefined ? (
               <PasteChip
                 key={a.id}
@@ -1565,6 +1618,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
             if (
               !editing &&
               !replies.length &&
+              !forwards.length &&
               attaches.length === 0 &&
               !e.metaKey &&
               !e.ctrlKey &&
@@ -1597,9 +1651,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               dropEdit();
               return;
             }
-            if (e.key === "Escape" && replies.length) {
+            if (e.key === "Escape" && (forwards.length || replies.length)) {
               e.preventDefault();
-              setReplies(replies.slice(0, -1));
+              // The last chip first: forwards sit after the quotes.
+              if (forwards.length) setForwards(forwards.slice(0, -1));
+              else setReplies(replies.slice(0, -1));
               return;
             }
             const enter = enterAction(e, enterBreaksLine());
@@ -1658,7 +1714,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           aria-label={
             offered ? t("composer.suggest.send", { text: offered }) : t(editing ? "composer.editSave" : "composer.send")
           }
-          disabled={!selected || (empty && !attaches.length && !offered && !previewRegions)}
+          disabled={!selected || (empty && !attaches.length && !forwards.length && !offered && !previewRegions)}
         >
           <ArrowUp size={16} />
         </button>

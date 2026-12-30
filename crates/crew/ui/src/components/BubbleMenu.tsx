@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Bookmark, BookmarkX, Copy, Reply, ThumbsDown, ThumbsUp } from "../icons";
+import { Bookmark, BookmarkX, Copy, MessageSquareShare, Reply, ThumbsDown, ThumbsUp } from "../icons";
 import { useT } from "../LocaleContext";
 import { replyRow, type SwipeRow } from "../swipeReply";
 import { ContextMenu, useMenuDismiss, type MenuEntry } from "./ContextMenu";
@@ -16,7 +16,7 @@ const CARD_OWN_MENU = "a, img, video, audio, input, textarea, [contenteditable='
 
 /**
  * A right click on a balloon, or the menu key on one of its buttons: reply,
- * copy, bookmark, and on a bot's finished reply its two thumbs. On a card, its
+ * copy, bookmark, forward, and on a bot's finished reply its two thumbs. On a card, its
  * bookmark alone. Each row
  * presses the message's own button. A file's menu (FileMenu) stops the event before this.
  * With words selected the system's menu stays, and a finger's long press is
@@ -114,7 +114,7 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
   } else if (menu && !("card" in menu.hit)) {
     const { row, reply } = menu.hit;
     const button = (which: string) => row.querySelector<HTMLElement>(`:scope > .msg-actions ${which}`);
-    const copy = button(".copy-btn:not(.reply-btn):not(.bookmark-btn)");
+    const copy = button(".copy-btn:not(.reply-btn):not(.bookmark-btn):not(.forward-btn)");
     const bookmark = button(".bookmark-btn");
     const action = (label: string, icon: React.ReactNode, on: HTMLElement, checked?: boolean): MenuEntry => ({
       type: "action",
@@ -137,6 +137,11 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
           bookmark,
         ),
       );
+    }
+    const forward = button(".forward-btn");
+    if (forward) {
+      items.push({ type: "sep" });
+      items.push(action(t("forward.action"), <MessageSquareShare size={14} />, forward));
     }
     // A reply's thumbs sit on its last balloon of words and on its pictures.
     // The row's own, else those of the words, else those of a picture.
