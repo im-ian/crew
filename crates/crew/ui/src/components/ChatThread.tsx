@@ -2167,7 +2167,9 @@ function IncomingView({
             <MediaRow
               key={m.id + "-media-" + run.at}
               ts={m.ts}
-              pictures={() => run.parts.flatMap((part) => pictureRefs(part, defs, workDir(agent)))}
+              parts={run.parts}
+              defs={defs}
+              baseDir={workDir(agent)}
               onReply={onReply}
               rate={
                 rateable && agent ? (
@@ -4965,7 +4967,8 @@ function Bubble({
           <RegionBadgeContext.Provider value={badges}>
             <MediaRow
               ts={m.ts}
-              pictures={() => media.flatMap((part) => pictureRefs(part, undefined, workDir(currentAgent)))}
+              parts={media}
+              baseDir={workDir(currentAgent)}
               onReply={sending ? undefined : onReply}
             >
               {media.map((part, i) => (
@@ -5055,15 +5058,19 @@ function Bubble({
  */
 function MediaRow({
   ts,
-  pictures,
+  parts,
+  defs,
+  baseDir,
   onReply,
   rate,
   mark,
   children,
 }: {
   ts: number;
-  /** The pictures in the group, as a reply names them. */
-  pictures: () => string[];
+  /** The group's blocks, and what their pictures are read against. */
+  parts: string[];
+  defs?: string;
+  baseDir?: string;
   onReply?: (target: ReplyTarget) => void;
   rate?: ReactNode;
   mark?: ReactNode;
@@ -5076,15 +5083,19 @@ function MediaRow({
     pictureRows.set(el, (path) => onReply(pictureTarget([path])));
     return () => void pictureRows.delete(el);
   }, [onReply]);
-  // A group of clips only has nothing a reply can quote.
-  const some = !!onReply && pictures().length > 0;
+  const pictures = () => parts.flatMap((part) => pictureRefs(part, defs, baseDir));
+  // A group of clips only has nothing a reply can quote. Reading it parses
+  // markdown, so only new content does it, not each redraw of a long chat.
+  const words = parts.join("\n\n");
+  const can = !!onReply;
+  const some = useMemo(() => can && pictures().length > 0, [can, words, defs, baseDir]);
   return (
     <div className="bubble-row media-row has-actions" ref={row}>
       <div className="msg-media">{children}</div>
       <MsgActions
         ts={ts}
         onReply={
-          some
+          some && onReply
             ? () => {
                 const refs = pictures();
                 if (refs.length) onReply(pictureTarget(refs));

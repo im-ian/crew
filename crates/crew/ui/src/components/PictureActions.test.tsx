@@ -16,7 +16,15 @@ import { ChatThread } from "./ChatThread";
 import { FileMenu } from "./FileMenu";
 import { ReplyQuotes } from "./ReplyQuotes";
 
-const { store } = vi.hoisted(() => ({ store: new Map<string, BotFeedback>() }));
+const { store, parsed } = vi.hoisted(() => ({ store: new Map<string, BotFeedback>(), parsed: vi.fn() }));
+
+vi.mock("../pictureAlbum", async (original) => {
+  const real = await original<typeof import("../pictureAlbum")>();
+  return {
+    ...real,
+    pictureRefs: (...args: Parameters<typeof real.pictureRefs>) => (parsed(), real.pictureRefs(...args)),
+  };
+});
 
 vi.mock("../api", async (original) => {
   const real = await original<typeof import("../api")>();
@@ -63,6 +71,11 @@ const onReply = vi.fn<(target: ReplyTarget) => void>();
 async function draw(message: ChatMessage) {
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
+  await redraw(message);
+}
+
+/** The same thread with the message as it is now. */
+async function redraw(message: ChatMessage) {
   await act(async () =>
     root.render(
       <>
@@ -161,6 +174,16 @@ describe("a message's pictures", () => {
     expect(all(".media-row")[1].querySelector(".rate-mark")).not.toBeNull();
     // The other group's thumb shows the same state.
     expect(all(".media-row")[0].querySelector(".rate-btn")!.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("are not read again while the reply goes on being written", async () => {
+    await draw(said(`${PICS}\n\n설명`));
+    parsed.mockClear();
+    await redraw(said(`${PICS}\n\n설명을 더 씁니다`));
+    expect($(".bubble-stack").textContent).toContain("더 씁니다");
+    expect(parsed).not.toHaveBeenCalled();
+    await redraw(said(`${PICS}\n![c](/tmp/c.png)\n\n설명`));
+    expect(parsed).toHaveBeenCalled();
   });
 
   it("leave the words' right click its thumbs", async () => {
