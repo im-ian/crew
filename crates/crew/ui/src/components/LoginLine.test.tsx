@@ -15,7 +15,7 @@ vi.mock("../LocaleContext", () => {
 
 const calls: { cmd: string; args: unknown }[] = [];
 let starting: Promise<void> | null = null;
-let screen = { cli: "claude", text: "", state: "running" };
+let screen: { cli: string; text: string; state: string; step?: string } = { cli: "claude", text: "", state: "running" };
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: unknown) => {
     calls.push({ cmd, args });
@@ -164,6 +164,42 @@ describe("cancelling before the login runs", () => {
     expect(cancels()).toBe(0);
   });
 
+  it("closes and cancels while it checks whether a login is needed", async () => {
+    screen = { cli: "claude", text: "", state: "running", step: "checking" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await flush();
+    expect(document.querySelector(".login-screen.is-empty")?.textContent).toBe("로그인 화면을 불러오고 있어요.");
+    await press("취소");
+    expect(document.querySelector(".login-dialog")).toBeNull();
+    expect(cancels()).toBe(1);
+  });
+
+  it.each([
+    ["checking", "", true],
+    ["starting", "", false],
+    ["open", "https://claude.ai/oauth/authorize?x=1", false],
+    ["finishing", "https://claude.ai/oauth/authorize?x=1", true],
+    [undefined, "https://claude.ai/oauth/authorize?x=1", false],
+  ])("at step %s, takes keys only when the CLI can", async (step, text, off) => {
+    screen = { cli: "claude", text, state: "running", step };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await flush();
+    const keys = [...document.querySelectorAll<HTMLInputElement | HTMLButtonElement>(".login-type input, .login-type button")];
+    expect(keys.length).toBe(6);
+    expect(keys.every((k) => k.disabled === off)).toBe(true);
+    expect(!!document.querySelector(".login-open")).toBe(!!text && !off);
+  });
+
+  it("says a login that ran is done, not that it was not needed", async () => {
+    screen = { cli: "claude", text: "Login successful.", state: "done" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await flush();
+    expect(document.querySelector(".login-hint")?.textContent).toBe("다시 로그인했어요.");
+  });
+
   it("says so when the CLI was signed in already", async () => {
     screen = { cli: "claude", text: "", state: "done" };
     mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
@@ -184,9 +220,16 @@ describe("loginUrl", () => {
     expect(loginUrl("Loading")).toBeNull();
   });
 
+  it.each([79, 98, 99, 100, 150, 400])("takes Claude's address at %i characters, with the prompt right under it", (n) => {
+    const url = "https://claude.example/oauth/authorize?code=true&state=".padEnd(n, "a");
+    expect(url.length).toBe(n);
+    expect(loginUrl(`Opening browser to sign in…\n${url}\nPaste code here if prompted > `)).toBe(url);
+  });
+
   it("does not offer an address the CLI broke over two lines", () => {
     const head = "https://example.com/oauth?".padEnd(100, "a");
     expect(loginUrl(`${head}\nbbbb`)).toBeNull();
+    expect(loginUrl(`${head}\n&state=b (press c to copy)`)).toBeNull();
     expect(loginUrl(`${head}\n\nPaste code:`)).toBe(head);
     // The terminal's own wrapping comes back as one line.
     expect(loginUrl(`${head}bbbb\nPaste code:`)).toBe(`${head}bbbb`);

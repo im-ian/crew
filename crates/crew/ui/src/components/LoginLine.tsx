@@ -57,6 +57,12 @@ const LOGIN_URL = /auth|login|signin|sign-in|device|activate|sso/i;
 
 const stop = (e: SyntheticEvent) => e.stopPropagation();
 
+/**
+ * A line that goes on with the address above it: one unbroken run, or a first
+ * word with an address's marks in it. "Paste code here" is neither.
+ */
+const URL_REST = /^\S+\s*$|^\S*[%&=?/+]/;
+
 /** The login's pty is this wide (`COLS` in login.rs). */
 const COLS = 100;
 
@@ -69,7 +75,7 @@ export function loginUrl(text: string): string | null {
   const lines = text.split("\n");
   for (const [i, line] of lines.entries()) {
     for (const [found] of line.matchAll(URL_RE)) {
-      const cut = line.length >= COLS - 2 && line.length <= COLS && line.endsWith(found) && /^\S/.test(lines[i + 1] ?? "");
+      const cut = line.length >= COLS - 2 && line.length <= COLS && line.endsWith(found) && URL_REST.test(lines[i + 1] ?? "");
       if (cut) continue;
       const url = found.replace(/[.,;:!?)\]}>'"]+$/, "");
       if (!URL.canParse(url)) continue;
@@ -102,8 +108,6 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
   const [typed, setTyped] = useState("");
   const started = useRef(false);
   const givenUp = useRef(false);
-  // A login that is done without ever running was not needed: signed in already.
-  const [ran, setRan] = useState(false);
   const box = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
   const inputId = useId();
@@ -112,7 +116,6 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
     const ask = (asks.get(agent) ?? 0) + 1;
     asks.set(agent, ask);
     setStarting(true);
-    setRan(false);
     setError(null);
     try {
       await api.loginStart(agent);
@@ -162,17 +165,15 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
 
   const last = screen?.state ?? "none";
   const state = starting ? "none" : last === "none" && error ? "failed" : last;
-  useEffect(() => {
-    if (state === "running") setRan(true);
-  }, [state]);
-  const already = state === "done" && !ran;
+  const text = starting ? "" : (screen?.text ?? "").trimEnd();
+  // Done with nothing drawn: the CLI was signed in already and never ran.
+  const already = state === "done" && !text;
   useEffect(() => {
     if (state !== "done") return;
     const id = window.setTimeout(onClose, already ? 2400 : 1200);
     return () => window.clearTimeout(id);
   }, [state, already, onClose]);
 
-  const text = starting ? "" : (screen?.text ?? "").trimEnd();
   // What the CLI asks is its last line: follow it, unless the user scrolled up.
   useLayoutEffect(() => {
     if (box.current && atEnd.current) box.current.scrollTop = box.current.scrollHeight;
@@ -181,8 +182,12 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
   const send = (data: string) => {
     void api.loginInput(agent, data).catch((err) => setError(String(err)));
   };
+  const running = state === "running";
+  const step = running ? screen?.step : undefined;
+  // Before the CLI is up, and once it is through, there is nothing to type to.
+  const typing = running && step !== "checking" && step !== "finishing";
   const cancel = () => {
-    if (state === "running") {
+    if (running && step !== "checking") {
       void api.loginCancel(agent).catch((err) => setError(String(err)));
       return;
     }
@@ -191,9 +196,8 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
     if (!starting) void api.loginCancel(agent).catch(() => {});
     onClose();
   };
-  const running = state === "running";
   const waiting = running || state === "none";
-  const url = running ? loginUrl(text) : null;
+  const url = running && step !== "finishing" ? loginUrl(text) : null;
   const status =
     state === "done"
       ? t(already ? "login.already" : "login.done")
@@ -263,19 +267,19 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
               className="textin"
               type="text"
               value={typed}
-              disabled={!running}
+              disabled={!typing}
               autoComplete="off"
               spellCheck={false}
               placeholder={t("login.typeHint")}
               onChange={(e) => setTyped(e.target.value)}
             />
-            <button type="submit" className="ghost" disabled={!running}>
+            <button type="submit" className="ghost" disabled={!typing}>
               {t("login.send")}
             </button>
           </div>
           <div className="login-keys">
             {KEYS.map(([label, data]) => (
-              <button key={label} type="button" className="ghost sm" disabled={!running} onClick={() => send(data)}>
+              <button key={label} type="button" className="ghost sm" disabled={!typing} onClick={() => send(data)}>
                 {label}
               </button>
             ))}
