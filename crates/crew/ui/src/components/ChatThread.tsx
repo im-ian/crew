@@ -875,23 +875,26 @@ function ChatThreadView({
   // Bring the hit on screen once its row is drawn: it may not be loaded or
   // mounted when the id arrives, so every render looks until it is. Lines
   // coming in bring it back to the middle, unless the reader has moved.
-  const jumped = useRef<{ id: string; messages: ChatMessage[] } | null>(null);
+  // A move to another part of the same message is a new jump.
+  const jumpKey = highlightId && JSON.stringify([highlightId, highlightPart]);
+  const jumped = useRef<{ key: string; messages: ChatMessage[] } | null>(null);
   const leftJump = useRef<string | null>(null);
   const [drawnId, setDrawnId] = useState<string | null>(null);
   useEffect(() => {
-    if (!highlightId) {
+    if (!highlightId || !jumpKey) {
       jumped.current = null;
       leftJump.current = null;
       if (drawnId) setDrawnId(null);
       return;
     }
-    if (leftJump.current === highlightId) return;
-    if (jumped.current?.id === highlightId && jumped.current.messages === messages) return;
+    if (leftJump.current === jumpKey) return;
+    leftJump.current = null;
+    if (jumped.current?.key === jumpKey && jumped.current.messages === messages) return;
     const el = ref.current?.querySelector(
       `[data-msg-id="${CSS.escape(highlightId)}"]`,
     ) as HTMLElement | null | undefined;
     if (!el) return;
-    jumped.current = { id: highlightId, messages };
+    jumped.current = { key: jumpKey, messages };
     (partElement(el, highlightPart) ?? el).scrollIntoView({ block: "center", behavior: "smooth" });
     if (drawnId !== highlightId) setDrawnId(highlightId);
   });
@@ -1103,9 +1106,9 @@ function ChatThreadView({
   /** The reader is scrolling: a jump on its way is given up, one that arrived lets go. */
   function leaveJump() {
     takeOver();
-    if (!highlightId) return;
-    leftJump.current = highlightId;
-    if (jumped.current?.id !== highlightId) doneRef.current?.();
+    if (!jumpKey) return;
+    leftJump.current = jumpKey;
+    if (jumped.current?.key !== jumpKey) doneRef.current?.();
   }
 
   function pendingCard(root: HTMLElement, id: string): HTMLElement | null {
