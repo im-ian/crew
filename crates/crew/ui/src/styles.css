@@ -3877,10 +3877,14 @@ button.sys-note:focus-visible {
 .bookmark-mark svg {
   fill: currentColor;
 }
-/* On pictures the mark keeps a thin edge in the window's ground color, the
-   opposite of the mark's own, so it shows on light and dark pictures. */
-.media-row .bookmark-mark {
-  filter: drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 1px var(--bg));
+/* On pictures the mark has a faint hairline in the window's ground color, the
+   opposite of its own, so it parts from a picture of the mark's color and goes
+   unnoticed on others. No blur: a shadow read as heavy. It is on the icon, so
+   it moves and fades with it. */
+.media-row .bookmark-mark > svg {
+  --mark-edge: color-mix(in srgb, var(--bg) 25%, transparent);
+  filter: drop-shadow(0.5px 0 0 var(--mark-edge)) drop-shadow(-0.5px 0 0 var(--mark-edge))
+    drop-shadow(0 0.5px 0 var(--mark-edge)) drop-shadow(0 -0.5px 0 var(--mark-edge));
 }
 .md-shot > .bookmark-mark,
 .md-lone > .bookmark-mark { right: var(--space-8); }
