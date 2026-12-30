@@ -83,7 +83,7 @@ import {
 } from "../choiceView";
 import { routineSwitchName } from "../routineNote";
 import { skillNoteName } from "../skillNote";
-import { queueActions, userLineAppearance } from "../sendGate";
+import { queueActions, userLineAppearance, type QueueAct } from "../sendGate";
 import { isSelfMentionDelivery, mentionRuns, mentionText, sameMentionAgents } from "../mentions";
 import { useGoneNames, withGoneNames } from "../goneNames";
 import { memoHandlers, sameFields, useKept } from "../memoProps";
@@ -298,6 +298,8 @@ type Props = {
   onApprove?: (allow: boolean, agentId?: string, always?: boolean) => void;
   /** Take back the user's own message while it waits for the bot. */
   onCancelQueued?: (messageId: string) => void;
+  /** Presses on waiting lines that the daemon has not answered. */
+  queueActs?: Record<string, QueueAct>;
   /** Change it in the composer; it keeps its place in line. */
   onEditQueued?: (messageId: string, text: string, replies: ReplyTarget[], skills?: SkillUse[]) => void;
   /** Send this waiting line without typing another one in front of it. */
@@ -366,6 +368,7 @@ function ChatThreadView({
   onSelectAgent,
   onApprove,
   onCancelQueued,
+  queueActs,
   onEditQueued,
   onSendQueued,
   queuePick,
@@ -1074,6 +1077,7 @@ function ChatThreadView({
                 : undefined
             }
             picked={queuePick === m.id}
+            queueAct={queueActs?.[m.id]}
             onReply={onReply}
             onJump={onJump}
             flash={flash}
@@ -4928,6 +4932,7 @@ function Bubble({
   onEdit,
   onSend,
   picked = false,
+  queueAct,
   onReply,
   onJump,
   flash = false,
@@ -4961,6 +4966,7 @@ function Bubble({
   onEdit?: (text: string, replies: ReplyTarget[]) => void;
   onSend?: () => void;
   picked?: boolean;
+  queueAct?: QueueAct;
   onReply?: (target: ReplyTarget) => void;
   onJump?: (id: string) => void;
   flash?: boolean;
@@ -5103,6 +5109,7 @@ function Bubble({
         ) : null}
         {queued ? (
           <QueueWait
+            act={queueAct}
             onCancel={onCancel}
             onSend={onSend}
             onEdit={
@@ -5213,35 +5220,44 @@ function MediaRow({
   );
 }
 
+const QUEUE_ACT_TEXT = {
+  cancel: "thread.cancelling",
+  send: "thread.sendingQueued",
+  edit: "thread.savingQueued",
+} as const;
+
 function QueueWait({
+  act,
   onCancel,
   onEdit,
   onSend,
 }: {
+  act?: QueueAct;
   onCancel?: () => void;
   onEdit?: () => void;
   onSend?: () => void;
 }) {
   const t = useT();
+  const text = t(act ? QUEUE_ACT_TEXT[act] : "thread.queueing");
   return (
-    <div className="queue-wait" aria-label={t("thread.queueing")}>
-      <span className="queue-wait-text">{t("thread.queueing")}</span>
+    <div className="queue-wait" aria-label={text}>
+      <span className="queue-wait-text" role="status">{text}</span>
       <span className="queue-dots" aria-hidden="true">
         <i />
         <i />
         <i />
       </span>
-      {onSend ? (
+      {!act && onSend ? (
         <button type="button" className="queue-cancel" onClick={onSend}>
           {t("thread.sendQueued")}
         </button>
       ) : null}
-      {onEdit ? (
+      {!act && onEdit ? (
         <button type="button" className="queue-cancel" onClick={onEdit}>
           {t("thread.editQueued")}
         </button>
       ) : null}
-      {onCancel ? (
+      {!act && onCancel ? (
         <button type="button" className="queue-cancel" onClick={onCancel}>
           {t("thread.cancelQueued")}
         </button>
