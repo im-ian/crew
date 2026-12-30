@@ -5,6 +5,7 @@ export const ESCAPE_LAYERS = [
   ".overlay.open",
   ".img-preview",
   ".peek-room",
+  ".bm-body",
   ".ctx.open",
   ".mention-menu",
   "[data-popover-open]",
