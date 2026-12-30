@@ -8738,7 +8738,11 @@ async fn handle_client(
                     }
                     continue;
                 }
+                let own_save = own_memory_save(&caller, &req);
                 let responses = dispatch(req, &shutdown);
+                if let (Some((bot, saved)), [Event::Ok]) = (own_save, &responses[..]) {
+                    crate::headless::note_memory_event(&bot, saved);
+                }
                 for ev in responses {
                     write_event(&mut write, &ev).await?;
                 }
@@ -8783,6 +8787,22 @@ fn event_line(ev: &Event) -> anyhow::Result<String> {
     let mut v = serde_json::to_value(ev)?;
     crate::secrets::redact_json(&mut v);
     Ok(serde_json::to_string(&v)?)
+}
+
+/// A bot's save of its own memory: its session holds what it typed, so it is
+/// not told of it. A user's or another bot's is news to it.
+fn own_memory_save(caller: &crate::caller::Caller, req: &Request) -> Option<(String, crate::headless::MemoryEvent)> {
+    use crate::headless::MemoryEvent;
+    let Request::SaveNotes { notes: crate::memory::Notes::Bot { agent }, text, how } = req else { return None };
+    if !matches!(caller, crate::caller::Caller::Bot(me) if me == agent) {
+        return None;
+    }
+    let saved = match how {
+        crate::memory::Save::Append => MemoryEvent::Appended(text.clone()),
+        crate::memory::Save::Set => MemoryEvent::Set(text.clone()),
+        crate::memory::Save::Replace { .. } => return None,
+    };
+    Some((agent.clone(), saved))
 }
 
 fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Event> {
@@ -21761,6 +21781,191 @@ exec sleep 5"#;
                 remove_agent(id).unwrap();
             }
         });
+    }
+
+    /// A big memory that gains a line a turn: each prompt grows by that line,
+    /// not by the whole memory again.
+    #[cfg(unix)]
+    #[test]
+    fn a_big_memory_is_not_sent_again_for_one_more_line() {
+        paths::testing::with_home("memory-one-more-line", || {
+            paths::write_notifications_enabled(false);
+            let home = paths::home_dir();
+            let calls = home.join("calls");
+            let answer = r#"printf '%s\n' '{"type":"text","data":"네"}' '{"type":"end","stopReason":"end_turn"}'"#;
+            let script = format!("printf '%s\n' \"$@\" > '{}'\n{answer}\n", calls.display());
+            let bin = write_fake_cli(&home, "grok", &script);
+            let bot = test_id("big");
+            let cwd = Some(home.display().to_string());
+            insert_spawned_agent(AgentConfig::new(bot.clone(), "큰메모".into(), grok_per_turn(&bin), cwd)).unwrap();
+            let line = |n: usize| format!("메모 {n:03} {}", "가".repeat(100));
+            let memory: String = (0..150).map(|n| line(n) + "\n").collect();
+            crate::memory::write(&bot, &memory).unwrap();
+            let turn = || {
+                let _ = fs::remove_file(&calls);
+                send_agent(&bot, "안녕").unwrap();
+                wait_idle(&bot);
+                fs::read_to_string(&calls).unwrap()
+            };
+            turn();
+            let quiet = turn().chars().count();
+            let added: Vec<usize> = (150..154)
+                .map(|n| {
+                    crate::memory::append(&bot, &line(n)).unwrap();
+                    let call = turn();
+                    assert!(call.contains(&line(n)), "{n}");
+                    call.chars().count() - quiet
+                })
+                .collect();
+            println!("memory {} chars; added to each prompt {added:?}", memory.chars().count());
+            assert!(added.iter().all(|&chars| chars < 1_000), "{added:?}");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// Told by its changed lines, a session still comes to know all of the
+    /// memory: after a compact, also one in a stopped turn, in a new session,
+    /// and back from another AI.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_told_by_lines_misses_none_of_its_memory() {
+        paths::testing::with_home("memory-by-lines", || {
+            paths::write_notifications_enabled(false);
+            let home = paths::home_dir();
+            let calls = home.join("calls");
+            let answer = r#"'{"type":"text","data":"네"}' '{"type":"end","stopReason":"end_turn"}'"#;
+            let script = format!(
+                r#"printf '%s\n' "$@" > '{calls}'
+case "$*" in
+*압축하고멈춤*) printf '%s\n' '{{"type":"auto_compact_completed"}}'; exec sleep 30 ;;
+*압축해*) printf '%s\n' '{{"type":"auto_compact_completed"}}' {answer} ;;
+*한도*) printf '%s\n' '{{"type":"error","message":"usage limit reached"}}' ;;
+*) printf '%s\n' {answer} ;;
+esac
+"#,
+                calls = calls.display(),
+            );
+            let bin = write_fake_cli(&home, "grok", &script);
+            let other = write_fake_cli(&home, "gemini", &format!("printf '%s\n' \"$@\" > '{}'\necho 다른답\n", calls.display()));
+            let bot = test_id("lines");
+            let cwd = Some(home.display().to_string());
+            insert_spawned_agent(AgentConfig::new(bot.clone(), "줄".into(), grok_per_turn(&bin), cwd)).unwrap();
+            let old: String = (0..20).map(|n| format!("옛줄 {n:02} 그대로 있는 긴 메모\n")).collect();
+            crate::memory::write(&bot, &format!("{old}지울줄\n")).unwrap();
+            let turn = |text: &str| {
+                let _ = fs::remove_file(&calls);
+                send_agent(&bot, text).unwrap();
+                wait_idle(&bot);
+                fs::read_to_string(&calls).unwrap()
+            };
+            let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+                let deadline = Instant::now() + patience(Duration::from_secs(10));
+                while !done() {
+                    assert!(Instant::now() < deadline, "{what}");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            };
+            // What the notes say, apart from the system prompt's own copy.
+            let told = |call: &str| -> String {
+                match call.find("[crew system] Your memory changed") {
+                    Some(at) => call[at..].to_string(),
+                    None => String::new(),
+                }
+            };
+            // What the bot saves itself, as the daemon hears of it.
+            let own = |line: &str| {
+                crate::memory::append(&bot, line).unwrap();
+                crate::headless::note_memory_event(&bot, crate::headless::MemoryEvent::Appended(line.into()));
+            };
+
+            assert_eq!(told(&turn("하나")), "");
+
+            // Its own line is not sent back; another's is, by itself.
+            own("봇이쓴줄");
+            assert_eq!(told(&turn("둘")), "");
+            own("봇이또쓴줄");
+            crate::memory::append(&bot, "사용자줄").unwrap();
+            let call = told(&turn("셋"));
+            assert!(call.contains("<added>\n사용자줄\n</added>"), "{call}");
+            assert!(!call.contains("옛줄") && !call.contains("봇이"), "{call}");
+            let text = crate::memory::read(&bot).replace("지울줄\n", "");
+            crate::memory::write(&bot, &text).unwrap();
+            let call = told(&turn("넷"));
+            assert!(call.contains("<removed>\n지울줄\n</removed>") && !call.contains("옛줄"), "{call}");
+
+            // Folded by a compact: the next turn tells all that changed since
+            // the session began, its own lines too.
+            let since_start = |call: &str| {
+                let call = told(call);
+                for line in ["봇이쓴줄", "봇이또쓴줄", "사용자줄", "지울줄"] {
+                    assert!(call.contains(line), "{line}: {call}");
+                }
+            };
+            turn("압축해");
+            since_start(&turn("다섯"));
+            assert_eq!(told(&turn("여섯")), "");
+
+            // Also when the turn that compacted was stopped.
+            let _ = fs::remove_file(&calls);
+            send_agent(&bot, "압축하고멈춤").unwrap();
+            let seen = home.join("cli-memory").join(&bot);
+            let folded = || {
+                let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&seen).unwrap()).unwrap();
+                saved["seen"] == saved["start"]
+            };
+            wait_for("the compact was not kept", &folded);
+            stop_turn(&bot).unwrap();
+            wait_idle(&bot);
+            since_start(&turn("일곱"));
+
+            // Another AI takes a turn; what it saved is news to the bot's own.
+            crate::fallback::save(&[crate::fallback::Candidate {
+                cli: "gemini".into(),
+                model: String::new(),
+                effort: String::new(),
+                cmd: other.display().to_string(),
+                key: String::new(),
+            }])
+            .unwrap();
+            crate::memory::append(&bot, "자리비운동안").unwrap();
+            let call = turn("한도");
+            for line in ["옛줄 00", "봇이쓴줄", "사용자줄", "자리비운동안"] {
+                assert!(call.contains(line), "{line}: {call}");
+            }
+            crate::fallback::clear_limited("grok");
+            crate::fallback::save(&[]).unwrap();
+            let call = told(&turn("여덟"));
+            assert!(call.contains("<added>\n자리비운동안\n</added>"), "{call}");
+
+            // A new session has the whole memory in its instructions and no
+            // note, also after a first turn that was stopped.
+            crate::headless::clear_session(&bot);
+            let _ = fs::remove_file(&calls);
+            send_agent(&bot, "압축하고멈춤").unwrap();
+            wait_for("the new session did not start", &|| calls.exists() && seen.exists() && folded());
+            let first = fs::read_to_string(&calls).unwrap();
+            for line in ["옛줄 00", "봇이쓴줄", "사용자줄", "자리비운동안"] {
+                assert!(first.contains(line), "{line}: {first}");
+            }
+            stop_turn(&bot).unwrap();
+            wait_idle(&bot);
+            assert_eq!(told(&turn("아홉")), "");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    #[test]
+    fn only_a_bots_own_save_of_its_own_memory_is_taken_as_known() {
+        use crate::caller::Caller;
+        use crate::memory::{Notes, Save};
+        let save = |agent: &str, how: Save| Request::SaveNotes { notes: Notes::Bot { agent: agent.into() }, text: "줄".into(), how };
+        let me = Caller::Bot("bot-a".into());
+        assert!(own_memory_save(&me, &save("bot-a", Save::Append)).is_some());
+        assert!(own_memory_save(&me, &save("bot-a", Save::Set)).is_some());
+        assert!(own_memory_save(&me, &save("bot-b", Save::Append)).is_none());
+        for user in [Caller::App, Caller::Terminal, Caller::Escaped] {
+            assert!(own_memory_save(&user, &save("bot-a", Save::Append)).is_none(), "{user:?}");
+        }
     }
 
     /// A compact folds the prompt note that carried a newer memory. The next

@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -245,6 +245,7 @@ pub fn clear_session(agent_id: &str) {
     let _ = fs::remove_file(paths::cli_session_path(agent_id));
     let _ = fs::remove_file(paths::cli_memory_path(agent_id));
     let _ = fs::remove_file(paths::cli_lessons_path(agent_id));
+    memory_events().remove(agent_id);
 }
 
 pub fn load_session(agent_id: &str) -> Option<String> {
@@ -392,6 +393,163 @@ fn load_memory_seen(agent_id: &str) -> Option<MemorySeen> {
 fn save_memory_seen(agent_id: &str, seen: &MemorySeen) -> anyhow::Result<()> {
     crate::cli_copies::write(&paths::cli_memory_path(agent_id), &serde_json::to_string(seen)?)?;
     Ok(())
+}
+
+/// Whether Crew hears of this CLI's compacts. Only such a session is told a
+/// changed memory by its lines: any other is told it whole, as a note that
+/// holds everything is all that brings back what a compact dropped.
+fn says_compacts(cfg: &AgentConfig) -> bool {
+    matches!(cfg.binary_name().as_str(), "claude" | "grok" | "codex")
+}
+
+/// A save of its memory a bot made itself, so the call is in its session.
+#[derive(Debug, Clone)]
+pub enum MemoryEvent {
+    Appended(String),
+    /// Over all that was there.
+    Set(String),
+}
+
+/// Kept until a turn saves what its session holds. A restart loses them, and
+/// then a line is told once more.
+fn memory_events() -> MutexGuard<'static, HashMap<String, Vec<MemoryEvent>>> {
+    static EVENTS: OnceLock<Mutex<HashMap<String, Vec<MemoryEvent>>>> = OnceLock::new();
+    EVENTS.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn note_memory_event(agent_id: &str, event: MemoryEvent) {
+    memory_events().entry(agent_id.to_string()).or_default().push(event);
+}
+
+fn pending_memory_events(agent_id: &str) -> Vec<MemoryEvent> {
+    memory_events().get(agent_id).cloned().unwrap_or_default()
+}
+
+/// The first `count` are in what was just saved.
+fn settle_memory_events(agent_id: &str, count: usize) {
+    if let Some(events) = memory_events().get_mut(agent_id) {
+        events.drain(..count.min(events.len()));
+    }
+}
+
+/// Drops what a turn on another AI saves: the bot's own session never saw it.
+struct OtherAiSaves<'a> {
+    agent: &'a str,
+    had: usize,
+}
+
+impl<'a> OtherAiSaves<'a> {
+    fn start(agent: &'a str) -> Self {
+        let had = pending_memory_events(agent).len();
+        OtherAiSaves { agent, had }
+    }
+}
+
+impl Drop for OtherAiSaves<'_> {
+    fn drop(&mut self) {
+        if let Some(events) = memory_events().get_mut(self.agent) {
+            events.truncate(self.had);
+        }
+    }
+}
+
+fn after_events(mut known: MemorySeen, events: &[MemoryEvent]) -> MemorySeen {
+    for event in events {
+        match event {
+            MemoryEvent::Appended(text) => {
+                let text = crate::secrets::redact(text);
+                // A line it has already is not added twice: a turn that read
+                // the memory as the bot saved it has it.
+                let new: Vec<&str> = text.lines().filter(|l| !known.seen.lines().any(|k| k.trim_end() == l.trim_end())).collect();
+                let new = new.join("\n");
+                known.seen = format!("{}\n{new}", known.seen).trim().to_string();
+            }
+            MemoryEvent::Set(text) => known.seen = crate::secrets::redact(text).trim().to_string(),
+        }
+    }
+    known
+}
+
+/// A compact may have folded every note its session was given: what it surely
+/// holds is what it started with. Kept as soon as the compact is read, so that
+/// one in a turn stopped after it, or in one the CLI began itself, counts.
+fn notes_folded(agent_id: &str) {
+    memory_events().remove(agent_id);
+    if let Some(mut known) = load_memory_seen(agent_id).filter(|k| k.seen != k.start) {
+        known.seen = known.start.clone();
+        let _ = save_memory_seen(agent_id, &known);
+    }
+    if let Some(mut known) = load_lessons_seen(agent_id).filter(|k| k.seen != k.start) {
+        known.seen = LESSONS_FOLDED.to_string();
+        let _ = save_lessons_seen(agent_id, &known);
+    }
+}
+
+/// `memory_for_turn` for a bot's own memory. With `by_lines`, a resumed
+/// session hears only of the lines it does not know were added or removed.
+fn own_memory_for_turn(
+    by_lines: bool,
+    resume: bool,
+    known: Option<MemorySeen>,
+    events: &[MemoryEvent],
+    now: &str,
+    prompt: &str,
+) -> (MemorySeen, Option<String>) {
+    if !by_lines {
+        return memory_for_turn(resume, known, now, prompt);
+    }
+    let known = known.map(|known| after_events(known, events));
+    let before = known.as_ref().map(|k| k.seen.clone()).unwrap_or_default();
+    let (seen, news) = memory_for_turn(resume, known, now, prompt);
+    let note = news.and_then(|_| memory_delta_note(&before, now));
+    (seen, note)
+}
+
+/// What a session that knows `before` is told of `now`: the lines added and
+/// removed. The whole memory when it knows none of it, when lines changed
+/// places, or when that is no longer. None when only blank lines differ.
+fn memory_delta_note(before: &str, now: &str) -> Option<String> {
+    let rows = |text: &'_ str| -> Vec<String> {
+        text.lines().map(str::trim_end).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    };
+    let (old, new) = (rows(before), rows(now));
+    let whole = memory_note(now);
+    if old.is_empty() || new.is_empty() {
+        return (old != new).then_some(whole);
+    }
+    let (kept_old, removed) = split_shared(&old, &new);
+    let (kept_new, added) = split_shared(&new, &old);
+    if kept_old != kept_new {
+        return Some(whole);
+    }
+    if added.is_empty() && removed.is_empty() {
+        return None;
+    }
+    let mut note = "[crew system] Your memory changed since you last saw it. Only what differs \
+        is below; the rest of your `# Your memory` section still holds."
+        .to_string();
+    for (tag, what, lines) in [("added", "New lines", added), ("removed", "Lines no longer in it", removed)] {
+        if !lines.is_empty() {
+            note.push_str(&format!("\n{what}:\n<{tag}>\n{}\n</{tag}>", lines.join("\n")));
+        }
+    }
+    Some(if note.len() < whole.len() { note } else { whole })
+}
+
+/// `lines` split into those `other` has too, each as often as it has them, and
+/// the rest, both in the order of `lines`.
+fn split_shared<'a>(lines: &'a [String], other: &[String]) -> (Vec<&'a str>, Vec<&'a str>) {
+    let mut left: HashMap<&str, usize> = HashMap::new();
+    for line in other {
+        *left.entry(line).or_default() += 1;
+    }
+    lines.iter().map(String::as_str).partition(|line| match left.get_mut(line) {
+        Some(n) if *n > 0 => {
+            *n -= 1;
+            true
+        }
+        _ => false,
+    })
 }
 
 /// What this turn's session knows of the memory, and a note for the prompt if
@@ -1388,10 +1546,18 @@ fn run_turn(
     };
     mark_resumed(&session, resume);
     let held = |seen: &Option<MemorySeen>| seen.as_ref().filter(|_| resume).map(|s| s.seen.clone());
+    // Taken before the memory is read: one saved between the two is told again.
+    let saved_by_bot = pending_memory_events(&session.id);
     let known = load_memory_seen(&session.id);
     let memory_raw = crate::memory::read(&session.id);
     let memory_now = Note::new(&session.id, Kind::Memory, memory_raw.trim(), held(&known).as_deref());
-    let (memory_seen, memory_note) = memory_for_turn(resume, known, &memory_now.text, &prompt);
+    let (memory_seen, memory_note) =
+        own_memory_for_turn(says_compacts(&cfg), resume, known, &saved_by_bot, &memory_now.text, &prompt);
+    // A new session has it from its first moment, also one whose first turn is
+    // stopped: nothing left by an older session is to stand for it.
+    if !resume {
+        let _ = save_memory_seen(&session.id, &memory_seen);
+    }
     let known = load_lessons_seen(&session.id);
     let lessons_raw = crate::feedback::block(&session.id);
     let lessons_now = Note::new(&session.id, Kind::Lessons, &lessons_raw, held(&known).as_deref());
@@ -1749,9 +1915,15 @@ fn run_turn(
                 let mut held = memory_seen;
                 held.seen = held.start.clone();
                 let _ = save_memory_seen(&session.id, &held);
+                // A compact dropped what was saved before it; what the bot
+                // saved after it is for the next turn.
+                if !outcome.compacted {
+                    memory_events().remove(&session.id);
+                }
                 memory_now.told(&session.id, Kind::Memory, Some(&held.seen));
             } else if outcome.got_text && !dead {
                 let _ = save_memory_seen(&session.id, &memory_seen);
+                settle_memory_events(&session.id, saved_by_bot.len());
                 memory_now.told(&session.id, Kind::Memory, Some(&memory_seen.seen));
             }
             // A compact may have folded the notes that brought newer lessons:
@@ -2131,6 +2303,7 @@ fn run_on_fallback(
     }
     let locale = crate::paths::locale();
     let own = cfg.own_slot();
+    let _theirs = OtherAiSaves::start(&session.id);
     // What the chat already knows from the turns before this one.
     let before = crate::fallback::told(&session.id);
     let mut from = own.clone();
@@ -2899,6 +3072,11 @@ fn show_compacts(session: &HeadlessSession, state: &mut ParseState) {
         state.compacting_shown = state.compacting;
         crate::daemon::note_compacting(&session.id, state.compacting);
     }
+    let folded = state.compacted.then(|| state.compact_at.unwrap_or(0));
+    if folded != state.folded_noted {
+        state.folded_noted = folded;
+        notes_folded(&session.id);
+    }
 }
 
 /// Takes the compacting balloon down when a turn's reading ends, however it
@@ -3274,6 +3452,8 @@ struct ParseState {
     compacting_shown: bool,
     /// When the latest compact this turn finished, in ms.
     compact_at: Option<u64>,
+    /// The compact `notes_folded` was last told of.
+    folded_noted: Option<u64>,
     /// Tokens held since the compact, joined in arrival order.
     replay_buf: String,
     /// Assistant text this turn already showed. Chunks are joined as the CLI
@@ -7042,6 +7222,48 @@ mod tests {
         let (k, note) = memory_for_turn(true, None, "b", "/compact");
         assert!(note.is_none());
         assert!(turn(true, Some(k), "b").1.is_some());
+    }
+
+    #[test]
+    fn a_changed_memory_is_told_by_its_lines() {
+        let note = |before: &str, now: &str| memory_delta_note(before, now);
+        let long: String = (0..40).map(|n| format!("- kept line {n}\n")).collect();
+        let now = format!("{long}- new line");
+        let told = note(&long, &now).unwrap();
+        assert!(told.ends_with("New lines:\n<added>\n- new line\n</added>"), "{told}");
+        assert!(!told.contains("kept line"), "{told}");
+        // A line said twice and saved once less is removed once.
+        let twice = format!("{long}- x\n- x");
+        let told = note(&twice, &format!("{long}- x")).unwrap();
+        assert!(told.ends_with("<removed>\n- x\n</removed>"), "{told}");
+        // Blank lines are no news.
+        assert_eq!(note(&long, &format!("\n{long}\n\n")), None);
+        // Lines that changed places, nothing held before, or nothing left:
+        // the memory comes whole.
+        let swapped = "- b\n- a";
+        assert_eq!(note("- a\n- b", swapped), Some(memory_note(swapped)));
+        assert_eq!(note("", "- a"), Some(memory_note("- a")));
+        assert_eq!(note("- a", ""), Some(memory_note("")));
+        assert_eq!(note("", ""), None);
+        // Also when the lines that differ would be no shorter.
+        assert_eq!(note("- a long old line that goes", "- y"), Some(memory_note("- y")));
+    }
+
+    #[test]
+    fn a_bots_own_saves_are_taken_as_known() {
+        let seen = |start: &str, seen: &str| MemorySeen {
+            start: start.into(),
+            seen: seen.into(),
+        };
+        let added = |text: &str| MemoryEvent::Appended(text.into());
+        let set = |text: &str| MemoryEvent::Set(text.into());
+        let turn = |events: &[MemoryEvent], now| own_memory_for_turn(true, true, Some(seen("a", "a")), events, now, "hi");
+        assert_eq!(turn(&[added("b\n"), added("c")], "a\nb\nc"), (seen("a", "a\nb\nc"), None));
+        assert_eq!(turn(&[set("only\n")], "only"), (seen("a", "only"), None));
+        assert!(turn(&[added("b")], "a\nb\nuser").1.unwrap().contains("<added>\nuser\n</added>"));
+        // A CLI that doesn't say when it compacts hears the whole memory.
+        let whole = own_memory_for_turn(false, true, Some(seen("a", "a")), &[added("b")], "a\nb", "hi");
+        assert_eq!(whole.1, Some(memory_note("a\nb")));
     }
 
     #[test]
