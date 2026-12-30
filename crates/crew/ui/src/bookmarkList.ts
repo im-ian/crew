@@ -1,0 +1,67 @@
+import { useEffect, useState } from "react";
+import { api } from "./api";
+import type { AgentInfo, BookmarkItem } from "./types";
+
+/** What the list keeps while the app runs, so going back is where it was left. */
+export type BookmarkMemo = { bot: string | null; query: string; scroll: number };
+
+/** Changes whenever any chat's bookmarks do, from this window or another. */
+function signature(agents: readonly AgentInfo[]): string {
+  return agents
+    .filter((a) => a.bookmarks?.length)
+    .map((a) => `${a.id}:${a.bookmarks!.join(",")}`)
+    .join(";");
+}
+
+/**
+ * The lines still bookmarked, newest message first. The agents say what is
+ * bookmarked, so one taken off leaves before the list is read again.
+ */
+export function shownBookmarks(
+  items: readonly BookmarkItem[],
+  agents: readonly AgentInfo[],
+): BookmarkItem[] {
+  const kept = new Map(agents.map((a) => [a.id, new Set(a.bookmarks)]));
+  return items.filter((i) => kept.get(i.agent)?.has(i.id)).sort((a, b) => b.ts - a.ts);
+}
+
+export type BookmarkDay = "today" | "yesterday" | "earlier";
+
+export function bookmarkDay(ts: number, now: number): BookmarkDay {
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  if (ts >= day.getTime()) return "today";
+  // By the calendar, not by 24 hours: a day with a clock change is longer or shorter.
+  day.setDate(day.getDate() - 1);
+  return ts >= day.getTime() ? "yesterday" : "earlier";
+}
+
+/**
+ * The list as read from the daemon, which also gives the sidebar its count.
+ * Read again when it opens, when any bookmark changes, and once a press here
+ * is saved (`saves`): a read asked for before that may not have it. A failed
+ * read keeps what was there and says so.
+ */
+export function useBookmarkList(open: boolean, agents: readonly AgentInfo[], saves: number) {
+  const [items, setItems] = useState<BookmarkItem[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [tries, setTries] = useState(0);
+  const sig = signature(agents);
+  useEffect(() => {
+    let live = true;
+    api.bookmarks().then(
+      (list) => {
+        if (!live) return;
+        setItems(list);
+        setFailed(false);
+      },
+      () => {
+        if (live) setFailed(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [open, sig, saves, tries]);
+  return { items, failed, retry: () => setTries((n) => n + 1) };
+}

@@ -844,3 +844,24 @@ export type SpawnFacts = {
 
 /** An empty word is the CLI's default. */
 export type SpawnPick = { id: string; model: string; effort: string };
+
+/** One line of the bookmark list, as `bookmarks` answers it. */
+export type BookmarkItem = {
+  /** The chat it is in. */
+  agent: string;
+  id: string;
+  /** The user wrote it; else the bot did. */
+  mine: boolean;
+  /** When the message was sent, and when it was bookmarked. */
+  ts: number;
+  at: number;
+  /** The start of its words; empty when it holds only attachments. */
+  preview: string;
+  /** What it holds besides words; a picture is named before a file. */
+  attachment?: "image" | "file";
+  /** The attachment's file name and, for a picture, where it is on disk. */
+  name?: string;
+  path?: string;
+  /** The one part of the message that is bookmarked; absent for its words. */
+  part?: { kind: "image"; path: string } | { kind: "card" };
+};
