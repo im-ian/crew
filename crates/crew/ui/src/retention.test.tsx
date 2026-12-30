@@ -17,6 +17,8 @@ let asked: Record<string, unknown>[] = [];
 /** Holds back the next page of rows until called. */
 let release: (() => void) | null = null;
 let hold = false;
+/** Fails the next page of rows: the held one when `release` is called. */
+let fail = false;
 let crew: ReturnType<typeof useCrew>;
 let root: Root | undefined;
 
@@ -36,6 +38,7 @@ beforeEach(async () => {
   cut = 0;
   asked = [];
   hold = false;
+  fail = false;
   release = null;
   localStorage.clear();
   localStorage.setItem("crew.locale", "ko");
@@ -55,9 +58,14 @@ beforeEach(async () => {
         const at = rows.findIndex((m) => m.id === a.need);
         const start = Math.min(at < 0 ? from : Math.min(from, at), end);
         const page = { messages: rows.slice(start, end), start, total: rows.length, ...(cut ? { cut } : {}) };
-        if (!hold) return page;
+        const broken = fail;
+        fail = false;
+        if (!hold) {
+          if (broken) throw new Error("no daemon");
+          return page;
+        }
         hold = false;
-        return new Promise((done) => (release = () => done(page)));
+        return new Promise((done, reject) => (release = () => (broken ? reject(new Error("no daemon")) : done(page))));
       }
       case "get_read_marks": return {};
       case "list_archived_groups": return [];
@@ -146,6 +154,51 @@ describe("a jump while older rows are on their way", () => {
     await act(async () => release!());
     await settle(200);
     expect(ids()).toContain("r0");
+    expect(said()).toEqual([]);
+  });
+});
+
+describe("a jump whose rows cannot be loaded", () => {
+  /** Enough rows that the chat opens on the newest page only. */
+  const long = async () => {
+    rows = Array.from({ length: 500 }, (_, i) => row(`r${i}`, i + 1));
+    await act(async () => crew.selectAgent("impl"));
+    await settle(200);
+    expect(ids()).not.toContain("r0");
+  };
+
+  it("is given up and says so", async () => {
+    await long();
+    fail = true;
+    await act(async () => crew.highlightMessage("r0"));
+    await settle(200);
+    expect(crew.highlightId).toBeNull();
+    expect(said()).toEqual(["메시지를 불러오지 못했어요."]);
+  });
+
+  it("leaves a jump started since alone", async () => {
+    await long();
+    hold = true;
+    fail = true;
+    await act(async () => crew.highlightMessage("r0"));
+    await settle();
+    await act(async () => crew.highlightMessage("r1"));
+    await act(async () => release!());
+    await settle(200);
+    expect(crew.highlightId).toBe("r1");
+    expect(ids()).toContain("r1");
+    expect(said()).toEqual([]);
+  });
+
+  it("says nothing once the reader is in another chat", async () => {
+    await long();
+    hold = true;
+    fail = true;
+    await act(async () => crew.highlightMessage("r0"));
+    await settle();
+    await act(async () => crew.selectAgent("other"));
+    await act(async () => release!());
+    await settle(200);
     expect(said()).toEqual([]);
   });
 });
