@@ -296,6 +296,10 @@ pub enum Request {
     PictureQuotes {
         agent: String,
     },
+    /// Which messages of this chat the user forwarded, and where to.
+    Forwards {
+        agent: String,
+    },
     /// Every live chat's bookmarked messages, newest message first.
     Bookmarks,
     /// Bookmark message `id` of `agent`'s chat, or take the bookmark off. Only
@@ -1071,6 +1075,11 @@ pub enum Event {
     PictureQuotes {
         agent: String,
         quotes: Vec<PictureQuote>,
+    },
+    /// What `Request::Forwards` asked for, oldest first.
+    Forwards {
+        agent: String,
+        items: Vec<Forwarded>,
     },
     /// What `Request::Bookmarks` asked for.
     Bookmarks {
@@ -2158,6 +2167,16 @@ pub struct SkillUse {
     /// skill: what a window sends here is not used.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub body: String,
+}
+
+/// One sent forward of a message: the original row, the chat it went to, the
+/// row that carried it there and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Forwarded {
+    pub id: String,
+    pub to: String,
+    pub row: String,
+    pub ts: u64,
 }
 
 /// A picture the user quoted with regions, as stored. `note` runs through

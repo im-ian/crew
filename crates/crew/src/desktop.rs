@@ -789,6 +789,17 @@ pub(crate) fn picture_quotes(agent: String) -> Result<Vec<crate::protocol::Pictu
     }
 }
 
+/// Which messages of this chat were forwarded, and where to.
+#[tauri::command(async)]
+pub(crate) fn forwards(agent: String) -> Result<Vec<crate::protocol::Forwarded>, String> {
+    match client::rpc(Request::Forwards { agent }) {
+        Ok(Event::Forwards { items, .. }) => Ok(items),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 #[tauri::command(async)]
 pub(crate) fn get_messages(agent: String) -> Result<Vec<ChatMessage>, String> {
     match client::rpc(Request::Messages { agent }) {
@@ -2640,6 +2651,7 @@ pub fn run() -> anyhow::Result<()> {
             get_snapshot,
             get_messages,
             picture_quotes,
+            forwards,
             bookmarks,
             set_bookmark,
             get_messages_page,

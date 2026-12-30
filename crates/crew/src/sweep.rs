@@ -95,6 +95,7 @@ const HOME: &[(&str, Class)] = &[
     ("fallback-ai.json", Class::Skip),
     ("feedback.json", Class::Mask),
     ("feedback.lock", Class::Skip),
+    ("forwards.json", Class::Report),
     ("group-memory", Class::Mask),
     ("groups.json", Class::Mask),
     ("held-sends.json", Class::Mask),

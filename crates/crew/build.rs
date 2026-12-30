@@ -41,6 +41,7 @@ fn main() {
             "get_snapshot",
             "get_messages",
             "picture_quotes",
+            "forwards",
             "bookmarks",
             "set_bookmark",
             "get_messages_page",

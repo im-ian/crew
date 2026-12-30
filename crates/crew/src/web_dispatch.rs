@@ -216,6 +216,10 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::picture_quotes(agent)?)
         }
+        "forwards" => {
+            let agent: String = arg(&args, "agent")?;
+            ok(crate::desktop::forwards(agent)?)
+        }
         "get_messages_page" => {
             let agent: String = arg(&args, "agent")?;
             let start: Option<usize> = arg(&args, "start")?;
@@ -789,6 +793,7 @@ pub const NAMES: &[&str] = &[
     "get_snapshot",
     "get_messages",
     "picture_quotes",
+    "forwards",
     "bookmarks",
     "set_bookmark",
     "get_messages_page",

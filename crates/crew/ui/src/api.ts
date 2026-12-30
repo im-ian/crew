@@ -327,6 +327,10 @@ export const api = {
   tellMessage: (to: string, text: string, from = "user") =>
     invoke<void>("tell_message", { from, to, text }),
   getMessages: (agent: string) => invoke<ChatMessage[]>("get_messages", { agent }),
+  /** Which messages of this chat were forwarded and sent: the original row, the
+   * chat it went to, the row that carried it there and when. Oldest first. */
+  forwards: (agent: string) =>
+    invoke<{ id: string; to: string; row: string; ts: number }[]>("forwards", { agent }),
   /** Picture quotes in this chat, including rows the window has not loaded. */
   pictureQuotes: (agent: string) =>
     invoke<{ id: string; path: string; ts: number; note: string }[]>("picture_quotes", { agent }),

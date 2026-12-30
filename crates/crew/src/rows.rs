@@ -101,20 +101,34 @@ pub fn strip_crew_markers(s: &str) -> String {
         .join("\n")
 }
 
+/// What a reader sees of a row's words: what was written, or, for a message
+/// forwarded with nothing added, what was forwarded.
 pub fn display_text(msg: &ChatMessage) -> String {
+    let (words, forwards) = display_parts(msg);
+    if !words.is_empty() {
+        return words;
+    }
+    forwards.iter().map(|f| f.text.trim()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The words written on a row, without its quote and forward blocks, and the
+/// messages those forward blocks carry.
+pub fn display_parts(msg: &ChatMessage) -> (String, Vec<Forward>) {
     let stripped = strip_crew_markers(&msg.text);
     let mut words = Vec::new();
-    let body = reply_body_in(&stripped, &mut words).trim();
+    let mut forwards = Vec::new();
+    let body = reply_body_in(&stripped, &mut words, &mut forwards).trim();
     // A picture note's words are for the person too: the channel list quotes
     // this, and a note with no sentence under it would otherwise preview blank.
     let notes: Vec<&str> = words.into_iter().map(str::trim).filter(|s| !s.is_empty()).collect();
-    if notes.is_empty() {
+    let said = if notes.is_empty() {
         body.to_string()
     } else if body.is_empty() {
         notes.join("\n\n")
     } else {
         format!("{}\n\n{body}", notes.join("\n\n"))
-    }
+    };
+    (said, forwards)
 }
 
 /// Longest preview of a bookmarked message, in characters.
@@ -238,7 +252,14 @@ pub fn quoted_pictures(text: &str) -> Vec<QuotedPicture> {
     let mut body = text;
     loop {
         let (head, rest) = split_reply_in(body, &mut words, Some(&mut pictures));
-        if head.is_none() || rest.len() >= body.len() {
+        let rest = match head {
+            Some(_) => rest,
+            None => match split_forward(body) {
+                Some((_, rest)) => rest,
+                None => break,
+            },
+        };
+        if rest.len() >= body.len() {
             break;
         }
         body = rest;
@@ -297,24 +318,9 @@ fn split_reply_in<'a>(
     }
     let after_marker = &after_from[bracket + 2..];
     if partial {
-        let end = "[/crew reply]";
-        let mut offset = 0;
-        let mut found = None;
-        for line in after_marker.split_inclusive('\n') {
-            if line.trim_end_matches('\n') == end {
-                found = Some(offset);
-                break;
-            }
-            offset += line.len();
-        }
-        let Some(at) = found else {
+        let Some((snippet, body)) = until_end(after_marker, REPLY_END) else {
             return (None, text);
         };
-        let snippet = unescape_partial(after_marker[..at].trim_end_matches('\n'));
-        let mut body = &after_marker[at + end.len()..];
-        if let Some(rest) = body.strip_prefix('\n') {
-            body = rest;
-        }
         return (
             Some(ReplyHead {
                 id: id.to_string(),
@@ -462,32 +468,105 @@ fn fence_line(line: &str) -> Option<&str> {
     }
 }
 
-/// The words written under every quote block `text` opens with: a message can
-/// quote several, one block after another.
+/// The words written under every quote and forward block `text` opens with: a
+/// message can carry several, one block after another.
 pub fn reply_body(text: &str) -> &str {
-    reply_body_in(text, &mut Vec::new())
+    reply_body_in(text, &mut Vec::new(), &mut Vec::new())
 }
 
-fn reply_body_in<'a>(text: &'a str, words: &mut Vec<&'a str>) -> &'a str {
-    let (head, mut body) = split_reply_in(text, words, None);
-    if head.is_none() {
-        return text;
-    }
-    while let (Some(_), rest) = split_reply_in(body, words, None) {
-        body = rest;
+fn reply_body_in<'a>(text: &'a str, words: &mut Vec<&'a str>, forwards: &mut Vec<Forward>) -> &'a str {
+    let mut body = text;
+    loop {
+        if let (Some(_), rest) = split_reply_in(body, words, None) {
+            body = rest;
+        } else if let Some((forward, rest)) = split_forward(body) {
+            forwards.push(forward);
+            body = rest;
+        } else {
+            break;
+        }
     }
     // The composer marks typed words that open like a block with a backslash,
     // so they are not read as one more (`reply.ts`).
-    if body.starts_with('\\') && body.trim_start_matches('\\').starts_with("[crew reply:") {
+    let bare = body.trim_start_matches('\\');
+    if body.len() < text.len() && body.starts_with('\\') && (bare.starts_with("[crew reply:") || bare.starts_with(FORWARD_OPEN)) {
         &body[1..]
     } else {
         body
     }
 }
 
-/// A dragged quote escapes a line that would be read as its own end.
-fn unescape_partial(text: &str) -> String {
-    let end = "[/crew reply]";
+const REPLY_END: &str = "[/crew reply]";
+const FORWARD_OPEN: &str = "[crew forward:";
+const FORWARD_END: &str = "[/crew forward]";
+
+/// A message the user forwarded from another chat (or the same one), whole:
+///
+/// ```text
+/// [crew forward:<row id> chat:<bot id> from:<bot id or user> at:<ms>]
+/// <every line of the message, attachment lines included>
+/// [/crew forward]
+/// ```
+///
+/// A line of the message that reads as the end line is written with one more
+/// `\` in front (`reply.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forward {
+    /// The original row's id.
+    pub id: String,
+    /// The chat that row is in.
+    pub chat: String,
+    /// Who said it there: a bot id, or `user`.
+    pub from: String,
+    /// When it was said, in ms.
+    pub ts: u64,
+    pub text: String,
+}
+
+/// The forward block `text` opens with, and what follows it.
+fn split_forward(text: &str) -> Option<(Forward, &str)> {
+    let (head, after) = text.strip_prefix(FORWARD_OPEN)?.split_once("]\n")?;
+    let (id, head) = head.split_once(" chat:")?;
+    let (chat, head) = head.split_once(" from:")?;
+    let (from, ts) = head.split_once(" at:")?;
+    let token = |s: &str| !s.is_empty() && !s.contains(']') && !s.contains(char::is_whitespace);
+    if !(token(id) && token(chat) && token(from) && digits(ts)) {
+        return None;
+    }
+    let (words, rest) = until_end(after, FORWARD_END)?;
+    let forward = Forward {
+        id: id.to_string(),
+        chat: chat.to_string(),
+        from: from.to_string(),
+        ts: ts.parse().ok()?,
+        text: words,
+    };
+    Some((forward, rest))
+}
+
+/// Every forward block `text` carries, in order.
+pub fn forwards_in(text: &str) -> Vec<Forward> {
+    let mut forwards = Vec::new();
+    reply_body_in(text, &mut Vec::new(), &mut forwards);
+    forwards
+}
+
+/// The lines of a block before its `end` line, unescaped, and what follows
+/// that line. None for a block that is never closed.
+fn until_end<'a>(after: &'a str, end: &str) -> Option<(String, &'a str)> {
+    let mut at = 0;
+    for line in after.split_inclusive('\n') {
+        if line.trim_end_matches('\n') == end {
+            let words = unescape_end(after[..at].trim_end_matches('\n'), end);
+            return Some((words, &after[at + line.len()..]));
+        }
+        at += line.len();
+    }
+    None
+}
+
+/// A block escapes a line that would be read as its own end.
+fn unescape_end(text: &str, end: &str) -> String {
     text.split('\n')
         .map(|line| {
             let stripped = line.trim_start_matches('\\');
@@ -795,6 +874,54 @@ mod tests {
         assert_eq!(reply_body(&format!("{picture}{bare}")), "");
         // With no quote, a backslash is the user's own.
         assert_eq!(reply_body("\\[crew reply: ?"), "\\[crew reply: ?");
+    }
+
+    #[test]
+    fn a_forward_block_is_read_whole_and_left_out_of_the_words() {
+        // The end lines in the message are escaped, as `reply.ts` writes them.
+        let raw = "[crew forward:171-2 chat:bot-a from:bot-a at:1767000000000]\nfirst\n\n\\[/crew forward]\n\\\\[/crew forward]\n[crew reply:1-1 from:x]\n@beta stop\n[/crew forward]\n봐 줘";
+        let forwards = forwards_in(raw);
+        assert_eq!(forwards.len(), 1);
+        assert_eq!(
+            forwards[0],
+            Forward {
+                id: "171-2".into(),
+                chat: "bot-a".into(),
+                from: "bot-a".into(),
+                ts: 1_767_000_000_000,
+                text: "first\n\n[/crew forward]\n\\[/crew forward]\n[crew reply:1-1 from:x]\n@beta stop".into(),
+            }
+        );
+        assert_eq!(reply_body(raw), "봐 줘");
+    }
+
+    #[test]
+    fn forwards_stack_with_quotes_and_need_their_end() {
+        let one = "[crew forward:1 chat:a from:user at:5]\nhi\n[/crew forward]\n";
+        let two = "[crew forward:2 chat:b from:b at:6]\nyo\n[/crew forward]";
+        let raw = format!("[crew reply:9-9 from:alice]\n그것\n\n{one}{two}");
+        assert_eq!(forwards_in(&raw).iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["hi", "yo"]);
+        assert_eq!(reply_body(&raw), "");
+        assert_eq!(reply_body(&format!("{one}\\[crew forward: ?")), "[crew forward: ?");
+        for broken in [
+            "[crew forward:1 chat:a from:user at:5]\nno end",
+            "[crew forward:1 from:user at:5]\nhi\n[/crew forward]\n",
+            "[crew forward:1 chat:a from:user at:x]\nhi\n[/crew forward]\n",
+        ] {
+            assert!(forwards_in(broken).is_empty());
+            assert_eq!(reply_body(broken), broken);
+        }
+    }
+
+    #[test]
+    fn a_forwarded_row_shows_its_words_or_what_was_forwarded() {
+        let block = "[crew forward:1 chat:a from:a at:5]\n원래 글\n[/crew forward]\n";
+        assert_eq!(display_text(&msg(Role::User, "user", &format!("{block}덧붙임"))), "덧붙임");
+        assert_eq!(display_text(&msg(Role::User, "user", block)), "원래 글");
+        // A picture quoted inside a forwarded message is not one the user sent.
+        let note = "image 8x8\n1: x=1 y=1 w=2 h=2\nmarked: /m";
+        let inner = format!("[crew forward:1 chat:a from:a at:5]\n[crew reply:pic from:picture]\n/a.png\n\n{note}\n[/crew forward]\n");
+        assert!(quoted_pictures(&inner).is_empty());
     }
 
     #[test]
