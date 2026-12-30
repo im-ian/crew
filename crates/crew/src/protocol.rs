@@ -847,19 +847,6 @@ pub enum Request {
         #[serde(default)]
         version: Option<u64>,
     },
-    /// `crew feedback lesson`: the bot's line for a mark the user left on one
-    /// of its replies. `same` names a line it already has; else `keep` and
-    /// `text` are the new one.
-    FeedbackLesson {
-        agent: String,
-        mark: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        keep: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        same: Option<String>,
-    },
     /// Look through saved files for the values registered now. Changes nothing.
     /// The window only: a bot cannot start it, and the phone is refused later
     /// because its peer is the daemon itself.

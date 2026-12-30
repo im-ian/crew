@@ -84,6 +84,12 @@ pub(crate) fn enabled_for(agent_id: &str) -> bool {
     }
 }
 
+/// The worktree of `agent_id` for `base`, if one was made. Makes none.
+pub(crate) fn made_for(agent_id: &str, base: &Path) -> Option<PathBuf> {
+    let shared = git_toplevel(base).ok()??;
+    Some(worktree_dir(agent_id, &shared)).filter(|dir| dir.is_dir())
+}
+
 /// Where this turn actually runs, and the shared checkout when that place is a worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Isolated {

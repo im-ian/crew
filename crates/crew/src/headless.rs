@@ -428,8 +428,13 @@ fn memory_for_turn(
     (told, Some(memory_note(now)))
 }
 
-/// `memory_for_turn` for the feedback lessons. A session from before there
-/// were any has none, so it is told only once there are some.
+/// What a session's `seen` lessons are after a compact that may have folded
+/// the notes which brought them: not known, so it is told them all again.
+const LESSONS_FOLDED: &str = "?";
+
+/// `memory_for_turn` for the feedback lessons, but a resumed session hears
+/// only of the lines that were added, changed or removed. A session from
+/// before there were any has none, so it is told only once there are some.
 fn lessons_for_turn(
     resume: bool,
     known: Option<MemorySeen>,
@@ -442,17 +447,29 @@ fn lessons_for_turn(
             seen: String::new(),
         })
     });
+    let before = known.as_ref().map(|k| k.seen.clone()).unwrap_or_default();
     let (seen, news) = memory_for_turn(resume, known, now, prompt);
-    let note = news.map(|_| {
-        let body = if now.is_empty() { "(none)" } else { now };
-        format!(
-            "[crew system] Your feedback lessons changed. They are now as \
-             below; use this instead of the `{}` section in your \
-             instructions.\n<lessons>\n{body}\n</lessons>",
-            crate::feedback::HEADING
-        )
-    });
+    let note = news.and_then(|_| lessons_note(&before, now));
     (seen, note)
+}
+
+/// What a session that was last told `before` is told of `now`. None when the
+/// same lines only changed places.
+fn lessons_note(before: &str, now: &str) -> Option<String> {
+    let heading = crate::feedback::HEADING;
+    // It holds none of them to change: they come whole.
+    if before == LESSONS_FOLDED || !before.lines().any(|l| l.starts_with("- ")) {
+        let body = if now.is_empty() { "(none)" } else { now };
+        return Some(format!(
+            "[crew system] Your feedback lessons changed. They are now as \
+             below; use this instead of the `{heading}` section in your \
+             instructions.\n<lessons>\n{body}\n</lessons>"
+        ));
+    }
+    let changes = crate::feedback::changes(before, now)?;
+    Some(format!(
+        "[crew system] Your feedback lessons changed. The other `{heading}` lines you have still hold.\n{changes}"
+    ))
 }
 
 fn load_lessons_seen(agent_id: &str) -> Option<MemorySeen> {
@@ -1396,12 +1413,6 @@ fn run_turn(
         crate::daemon::note_compacting(&session.id, true);
         CompactingGuard(session.id.clone())
     });
-    // New marks the bot has not been asked about yet ride in with this turn.
-    let ask = (!slash).then(|| crate::feedback::ask(&session.id)).flatten();
-    let (asked, prompt) = match ask {
-        Some((ids, note)) => (ids, format!("{note}\n\n{prompt}")),
-        None => (Vec::new(), prompt),
-    };
     let prompt = match lessons_note {
         Some(note) => format!("{note}\n\n{prompt}"),
         None => prompt,
@@ -1731,10 +1742,6 @@ fn run_turn(
                     crate::fallback::clear_since(&session.id);
                 }
             }
-            // Like the recap: a turn that failed leaves the news for the next.
-            if outcome.got_text && !dead && !asked.is_empty() {
-                let _ = crate::feedback::asked(&session.id, &asked);
-            }
             // A compact may have folded the note that brought a newer memory,
             // leaving the one the session started with. The next turn tells
             // when it differs; an unchanged memory stays in the system prompt.
@@ -1747,11 +1754,13 @@ fn run_turn(
                 let _ = save_memory_seen(&session.id, &memory_seen);
                 memory_now.told(&session.id, Kind::Memory, Some(&memory_seen.seen));
             }
-            // A compact may have folded the note that brought newer lessons,
-            // leaving the ones the session started with: the next turn tells.
+            // A compact may have folded the notes that brought newer lessons:
+            // the next turn tells them all.
             if outcome.compacted || slash {
                 let mut held = lessons_seen;
-                held.seen = held.start.clone();
+                if held.seen != held.start {
+                    held.seen = LESSONS_FOLDED.to_string();
+                }
                 let _ = save_lessons_seen(&session.id, &held);
                 lessons_now.told(&session.id, Kind::Lessons, Some(&held.seen));
             } else if outcome.got_text && !dead {
@@ -7062,7 +7071,25 @@ mod tests {
         assert_eq!(lessons_for_turn(false, None, "- a", "hi"), (seen("- a", "- a"), None));
         // All gone is news too.
         let (_, note) = lessons_for_turn(true, Some(seen("- a", "- a")), "", "hi");
-        assert!(note.unwrap().contains("(none)"));
+        assert!(note.unwrap().ends_with("Removed, stop following:\n- a"));
+        // A resumed session hears of the lines that differ, not of the rest.
+        let before = "# Feedback lessons\n- Avoid: emoji\n- Avoid: long answers\n- Keep: the summary first";
+        let now = "# Feedback lessons\n- Keep: the summary first\n- Avoid: very long answers\n- Avoid: tables\n- Avoid: emoji";
+        let (held, note) = lessons_for_turn(true, Some(seen(before, before)), now, "hi");
+        assert_eq!(held, seen(before, now));
+        let note = note.unwrap();
+        assert!(note.contains("Added:\n- Avoid: tables"), "{note}");
+        assert!(note.contains("- Avoid: long answers -> Avoid: very long answers"), "{note}");
+        assert!(!note.contains("emoji") && !note.contains("summary"), "{note}");
+        // Lines that only changed places are no news.
+        let moved = "# Feedback lessons\n- Keep: the summary first\n- Avoid: emoji\n- Avoid: long answers";
+        assert_eq!(lessons_for_turn(true, Some(seen(before, before)), moved, "hi").1, None);
+        // After a compact folded the notes, every line comes again.
+        let (held, note) = lessons_for_turn(true, Some(seen(before, LESSONS_FOLDED)), now, "hi");
+        assert_eq!(held, seen(before, now));
+        assert!(note.unwrap().contains("<lessons>\n# Feedback lessons\n- Keep"));
+        // A slash command has to come first, so the news waits a turn.
+        assert_eq!(lessons_for_turn(true, Some(seen(before, before)), now, "/compact"), (seen(before, before), None));
         assert_eq!(with_lessons("m", ""), "m");
         assert_eq!(with_lessons("", "l"), "l");
         assert_eq!(with_lessons("m", "l"), "m\n\nl");

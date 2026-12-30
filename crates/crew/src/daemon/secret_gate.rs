@@ -40,7 +40,6 @@ fn texts(req: &Request) -> Vec<(Field, &str)> {
             .filter_map(|(field, text)| Some((field, text.as_deref()?)))
             .collect(),
         Request::LessonPut { text, .. } => vec![(Field::Lesson, text)],
-        Request::FeedbackLesson { text: Some(text), .. } => vec![(Field::Lesson, text)],
         // A thumb up keeps no reason. The quote is the reply's own words.
         Request::FeedbackRate { up: Some(false), reason, .. } => vec![(Field::Reason, reason)],
         Request::Skill { op: SkillOp::Add { name, about, body, .. }, .. } => {
@@ -140,7 +139,7 @@ mod tests {
     }
 
     fn lesson(text: &str) -> Request {
-        Request::FeedbackLesson { agent: "bot-a".into(), mark: "m1".into(), keep: Some(true), text: Some(text.into()), same: None }
+        Request::LessonPut { agent: "bot-a".into(), id: None, text: text.into(), keep: true }
     }
 
     fn routine(name: &str, schedule: &str, prompt: &str) -> Request {
@@ -203,9 +202,6 @@ mod tests {
                 (routine("", &format!("매일 9시에 {VALUE}"), ""), "일정", "KEY"),
                 (edit(Some(VALUE), None), "루틴 이름", "KEY"),
                 (edit(None, Some(&held)), "프롬프트 2번째 줄", "KEY"),
-                (lesson(VALUE), "규칙", "KEY"),
-                // A lesson is kept on one line with single spaces.
-                (lesson("say open   zq\nsesame"), "규칙", "PHRASE"),
             ] {
                 let user = refusal(&req, false).unwrap_or_else(|| panic!("kept: {req:?}"));
                 assert!(user.contains(place) && user.contains(&format!("시크릿 {name}의")), "{user}");
@@ -214,8 +210,11 @@ mod tests {
                 assert_eq!(bot, "시크릿 값이 들어 있어서 저장하지 않았어요. 값을 빼고 다시 저장해 주세요.");
             }
 
-            let put = Request::LessonPut { agent: "bot-a".into(), id: None, text: VALUE.into(), keep: true };
-            assert_eq!(refusal(&put, false).unwrap(), format!("{}KEY", crate::protocol::SECRET_IN_TEXT));
+            // A lesson is kept on one line with single spaces.
+            for (text, name) in [(VALUE, "KEY"), ("say open   zq\nsesame", "PHRASE")] {
+                let put = refusal(&lesson(text), false).unwrap();
+                assert_eq!(put, format!("{}{name}", crate::protocol::SECRET_IN_TEXT));
+            }
             for (reason, name) in [(VALUE, "KEY"), ("open   zq  sesame", "PHRASE")] {
                 let marked = refusal(&rate(false, reason), false).unwrap();
                 assert_eq!(marked, format!("{}{name}", crate::protocol::SECRET_IN_TEXT));
