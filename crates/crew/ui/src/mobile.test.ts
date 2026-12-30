@@ -61,14 +61,14 @@ describe("swipe to reply", () => {
     expect(swipeIntent(-4, 3)).toBe("undecided");
   });
 
-  it("takes a clearly sideways pull to the left as a swipe", () => {
+  it("takes a clearly sideways pull, either way, as a swipe", () => {
     expect(swipeIntent(-30, 10)).toBe("swipe");
+    expect(swipeIntent(40, 2)).toBe("swipe");
   });
 
-  it("leaves scrolling, a slanted pull and a pull to the right to the page", () => {
+  it("leaves scrolling and a slanted pull to the page", () => {
     expect(swipeIntent(-12, 30)).toBe("scroll");
     expect(swipeIntent(-20, 15)).toBe("scroll");
-    expect(swipeIntent(40, 2)).toBe("scroll");
   });
 
   it("follows the finger, then drags behind it, and stops at the most", () => {
@@ -76,6 +76,7 @@ describe("swipe to reply", () => {
     expect(swipeOffset(-REPLY_PX)).toBe(-REPLY_PX);
     expect(swipeOffset(-REPLY_PX - 20)).toBeCloseTo(-(REPLY_PX + 7));
     expect(swipeOffset(-400)).toBe(-SWIPE_MAX);
-    expect(swipeOffset(25)).toBe(-0);
+    expect(swipeOffset(25)).toBe(25);
+    expect(swipeOffset(400)).toBe(SWIPE_MAX);
   });
 });

@@ -19,6 +19,7 @@ import { useLocale, useT } from "../LocaleContext";
 import { fileAttrs } from "../fileMenu";
 import { koAnd, koSubject } from "../koParticle";
 import { useMobile } from "../mobile";
+import { useSwipeThread } from "../wheelSwipe";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import type { ReplyTarget } from "../reply";
@@ -372,6 +373,7 @@ function ChatThreadView({
 }: Props) {
   const { locale } = useLocale();
   const ref = useRef<HTMLDivElement>(null);
+  const threadRef = useSwipeThread(ref);
   // Opening on the first unread line holds the thread there. Reaching the
   // bottom, or any scroll that ends there, lets it follow new lines again.
   const [resume, setResume] = useState<{
@@ -1167,7 +1169,7 @@ function ChatThreadView({
     <div className="thread-wrap">
       <div
         className="thread"
-        ref={ref}
+        ref={threadRef}
         onScroll={onThreadScroll}
         onWheel={takeOver}
         onPointerDown={takeOver}

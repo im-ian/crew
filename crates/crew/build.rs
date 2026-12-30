@@ -147,6 +147,7 @@ fn main() {
             "get_display_prefs",
             "list_nerd_fonts",
             "set_escape_layer",
+            "scroll_phases",
             "remote_probe",
             "remote_join",
             "remote_list",

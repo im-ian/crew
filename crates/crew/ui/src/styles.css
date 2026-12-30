@@ -3834,6 +3834,12 @@ button.sys-note:focus-visible {
 .copy-btn:focus-visible {
   opacity: 1;
 }
+/* While a balloon is swiped to answer it: the chip sits where the arrow comes
+   out. `.thread` in the selector outweighs the hover rule above. */
+.thread .bubble-row.is-swiping > .msg-actions {
+  opacity: 0;
+  pointer-events: none;
+}
 /* 👍 👎 at the end of a bot reply's chip. Solid in both states: faint until
    pressed, then green or red (docs/icons.md). */
 .rate-sep {
@@ -12918,12 +12924,12 @@ html.is-web.is-standalone[data-theme="light"]::after {
   }
 }
 
-/* Swipe to reply (mobile.ts): the arrow behind a balloon pulled left. It
+/* Swipe to reply (swipeReply.ts): the arrow where a pulled balloon left. It
    fades in with the pull and grows, filled, once letting go would reply. */
 .swipe-reply {
   position: absolute;
   top: 50%;
-  right: var(--space-4);
+  left: 0;
   z-index: 0;
   width: 30px;
   height: 30px;

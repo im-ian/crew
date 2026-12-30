@@ -125,6 +125,7 @@ import {
   useTouch,
   watchViewport,
 } from "./mobile";
+import { installWheelSwipe } from "./wheelSwipe";
 import type { AgentInfo } from "./types";
 import { markSkills } from "./skillLine";
 
@@ -179,8 +180,24 @@ export function App() {
       undrag();
     };
   }, [mobile]);
+  // A trackpad swipes a balloon to answer it. The app says when the fingers
+  // lift where it can (macOS); elsewhere the page guesses.
+  useEffect(() => {
+    let off = () => {};
+    let gone = false;
+    void api
+      .scrollPhases()
+      .catch(() => false)
+      .then((phases) => {
+        if (!gone) off = installWheelSwipe({ phases });
+      });
+    return () => {
+      gone = true;
+      off();
+    };
+  }, []);
   // On any touch screen, an unfolded phone or a tablet too: a held rail row
-  // opens its menu, a balloon swiped right to left starts a reply, and a
+  // opens its menu, a balloon swiped sideways starts a reply, and a
   // tapped balloon shows its time, copy and reply. Holding a balloon is left
   // to the system, which selects its text.
   const touch = useTouch();

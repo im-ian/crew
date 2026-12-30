@@ -12,6 +12,7 @@ import type { AgentInfo, ChatMessage } from "../types";
 import { Avatar } from "./Avatar";
 import { JumpBottom, MsgActions, WhoLine, useReseat, useResized, useStick } from "./ChatThread";
 import { useMobile } from "../mobile";
+import { useSwipeThread } from "../wheelSwipe";
 import { sameSpeakerIds } from "../threadFace";
 import { MdBody } from "./MdBody";
 import { workDir } from "../fileRef";
@@ -43,6 +44,7 @@ export function PeekRoom({
   const t = useT();
   const labelOf = useBotLabel();
   const threadRef = useRef<HTMLDivElement>(null);
+  const setThread = useSwipeThread(threadRef);
 
   const agentIds = useMemo(
     () => new Set(agents.map((a) => a.id)),
@@ -147,7 +149,7 @@ export function PeekRoom({
       </header>
       <PictureAlbumProvider album={album}>
       <div className="thread-wrap">
-        <div className="thread peek-thread" ref={threadRef} onScroll={sync}>
+        <div className="thread peek-thread" ref={setThread} onScroll={sync}>
           {rows.map((m) => {
             const agent =
               agents.find((a) => a.id === m.from) ??

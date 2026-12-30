@@ -1854,6 +1854,13 @@ pub(crate) fn set_escape_layer(open: bool) {
     crate::escape_layer::set_layer_open(open);
 }
 
+/// Whether the window is told when the fingers land on a trackpad and lift
+/// (`scroll_phase`). Without it the page guesses from the wheel events.
+#[tauri::command]
+pub(crate) fn scroll_phases() -> bool {
+    crate::scroll_phase::hooked()
+}
+
 /// Blank when the person cancels. A trailing slash is the dialog's, not part of the folder.
 fn folder_from_picker(stdout: &str) -> Option<String> {
     let path = stdout.trim();
@@ -2552,6 +2559,8 @@ pub fn run() -> anyhow::Result<()> {
             crate::paths::write_ui_pid();
             #[cfg(debug_assertions)]
             crate::ui_dev::attach(app)?;
+            #[cfg(target_os = "macos")]
+            crate::scroll_phase::install(app);
             let _ = app;
             Ok(())
         })
@@ -2710,6 +2719,7 @@ pub fn run() -> anyhow::Result<()> {
             get_display_prefs,
             list_nerd_fonts,
             set_escape_layer,
+            scroll_phases,
             remote_probe,
             remote_join,
             remote_list,

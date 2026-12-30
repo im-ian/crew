@@ -31,6 +31,7 @@ mod log;
 mod login;
 #[cfg(target_os = "macos")]
 mod macos_escape;
+mod scroll_phase;
 mod memory;
 mod link_state;
 mod locate;

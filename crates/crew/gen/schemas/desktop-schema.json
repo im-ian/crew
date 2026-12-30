@@ -669,6 +669,12 @@
           "markdownDescription": "Enables the pick_folder command without any pre-configured scope."
         },
         {
+          "description": "Enables the picture_quotes command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-picture-quotes",
+          "markdownDescription": "Enables the picture_quotes command without any pre-configured scope."
+        },
+        {
           "description": "Enables the plan_usage command without any pre-configured scope.",
           "type": "string",
           "const": "allow-plan-usage",
@@ -829,6 +835,12 @@
           "type": "string",
           "const": "allow-save-upload",
           "markdownDescription": "Enables the save_upload command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the scroll_phases command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-scroll-phases",
+          "markdownDescription": "Enables the scroll_phases command without any pre-configured scope."
         },
         {
           "description": "Enables the search_crew command without any pre-configured scope.",
@@ -1605,6 +1617,12 @@
           "markdownDescription": "Denies the pick_folder command without any pre-configured scope."
         },
         {
+          "description": "Denies the picture_quotes command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-picture-quotes",
+          "markdownDescription": "Denies the picture_quotes command without any pre-configured scope."
+        },
+        {
           "description": "Denies the plan_usage command without any pre-configured scope.",
           "type": "string",
           "const": "deny-plan-usage",
@@ -1765,6 +1783,12 @@
           "type": "string",
           "const": "deny-save-upload",
           "markdownDescription": "Denies the save_upload command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the scroll_phases command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-scroll-phases",
+          "markdownDescription": "Denies the scroll_phases command without any pre-configured scope."
         },
         {
           "description": "Denies the search_crew command without any pre-configured scope.",
