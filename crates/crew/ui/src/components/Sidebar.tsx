@@ -74,6 +74,7 @@ import {
   Search,
   Settings,
   Star,
+  Bookmark,
 } from "../icons";
 import { followPress, pressWokeWindow } from "../press";
 import { clearLineText, clearSpan, nestSubs, type Nest } from "../subBots";
@@ -489,6 +490,10 @@ type Props = {
   templatesOpen?: boolean;
   /** Drawn as a phone's drawer: never folded, never dragged wider. */
   drawer?: boolean;
+  /** How many messages are bookmarked, and whether their list is showing. */
+  bookmarks?: number;
+  bookmarksOpen?: boolean;
+  onOpenBookmarks?: () => void;
 };
 
 function matches(parts: Array<string | null | undefined>, query: string): boolean {
@@ -572,6 +577,9 @@ function SidebarView({
   onOpenTemplates,
   templatesOpen = false,
   drawer = false,
+  bookmarks = 0,
+  bookmarksOpen = false,
+  onOpenBookmarks,
 }: Props) {
   const t = useT();
   const gone = useGoneNames();
@@ -1440,6 +1448,20 @@ function SidebarView({
           <Plus />
         </button>
       </div>
+      {onOpenBookmarks ? (
+        <button
+          type="button"
+          className={"rail-bookmarks" + (bookmarksOpen ? " active" : "")}
+          aria-current={bookmarksOpen ? "page" : undefined}
+          aria-label={bookmarks ? `${t("bookmark.title")} ${bookmarks}` : t("bookmark.title")}
+          title={folded ? t("bookmark.title") : undefined}
+          onClick={onOpenBookmarks}
+        >
+          <Bookmark size={16} fill={bookmarksOpen ? "currentColor" : "none"} />
+          <span className="rail-bookmarks-name">{t("bookmark.title")}</span>
+          {bookmarks ? <span className="rail-bookmarks-count">{bookmarks}</span> : null}
+        </button>
+      ) : null}
       <div className="rail-lists">
         {empty && hits.length ? null : empty ? (
           <div className="empty-rail">

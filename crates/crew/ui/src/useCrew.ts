@@ -365,6 +365,11 @@ export function useCrew() {
   // Tell the other devices once this chat's place is taken: sent sooner, it
   // could land first and make the chat look read before it opened.
   const pushedRead = useRef<Record<string, number>>({});
+  // The ref is for listeners and polls that outlive a render.
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
+  const bookmarksOpenRef = useRef(false);
+  // Counts the bookmark presses the daemon has answered.
+  const [bookmarkSaves, setBookmarkSaves] = useState(0);
   const readSyncedAt = useRef(0);
   const archivedSyncedAt = useRef(0);
   const groupsSyncedAt = useRef(0);
@@ -380,7 +385,7 @@ export function useCrew() {
   }, [readMap, openedRead, selected, selectedKind]);
 
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || bookmarksOpen) return;
     const ts = currentAgent?.last_ts || 0;
     if (!ts) return;
     setReadMap((prev) => {
@@ -389,7 +394,7 @@ export function useCrew() {
       saveRead(next);
       return next;
     });
-  }, [selected, selectedKind, currentAgent?.last_ts]);
+  }, [selected, selectedKind, currentAgent?.last_ts, bookmarksOpen]);
 
   // A chat opened by any route moves the focus to its group.
   useEffect(() => setPinnedGroup(null), [selected, selectedKind]);
@@ -405,6 +410,7 @@ export function useCrew() {
     const seen = () => {
       const sel = selectedRef.current;
       // Seen means in front: on screen and focused, as `watching` reads it.
+      if (bookmarksOpenRef.current) return;
       if (sel.kind !== "agent" || !sel.id || document.hidden || !document.hasFocus()) return;
       closeBotNotices(sel.id);
     };
@@ -573,6 +579,7 @@ export function useCrew() {
     botSnaps.current = snaps;
     const sel = selectedRef.current;
     const watching = (id: string) =>
+      !bookmarksOpenRef.current &&
       sel.kind === "agent" && sel.id === id && document.hasFocus() && !document.hidden;
     const keep = loadNoticeKeep();
     const fresh = notices.filter((n) => !watching(n.botId));
@@ -629,15 +636,34 @@ export function useCrew() {
       setAgents((prev) => prev.map((a) => withMark(a, id, a.id === agent ? to : null, part)));
     const press = marks.press(agent, id, on, part);
     show(on);
-    api.setBookmark(agent, id, on, part).then(press.kept, (err) => {
-      const back = press.refused();
-      if (back !== null) show(back);
-      showToast(errMsg(err), "error");
-    });
+    api.setBookmark(agent, id, on, part).then(
+      () => {
+        press.kept();
+        setBookmarkSaves((n) => n + 1);
+      },
+      (err) => {
+        const back = press.refused();
+        if (back !== null) show(back);
+        showToast(errMsg(err), "error");
+      },
+    );
+  }
+
+  /** The bookmark list takes the chat's place: nothing in the chat counts as seen. */
+  function openBookmarks() {
+    bookmarksOpenRef.current = true;
+    setBookmarksOpen(true);
+    closePane();
+  }
+
+  function closeBookmarks() {
+    bookmarksOpenRef.current = false;
+    setBookmarksOpen(false);
   }
 
   /** `focus: false` leaves the keys where they are, as a click on a split half does. */
   function selectAgent(id: string, highlight: string | null = null, focus = true, part: BookmarkPart | null = null) {
+    closeBookmarks();
     // The chat may already be open, so the selection effect would not run.
     setPinnedGroup(null);
     selectedRef.current = { id, kind: "agent" };
@@ -655,6 +681,7 @@ export function useCrew() {
     const a = agentsRef.current.find((x) => x.id === id);
     // A teammate's bot has no settings, routines or memory on this PC.
     if (!a || a.remote) return;
+    closeBookmarks();
     selectedRef.current = { id, kind: "agent" };
     setSelected(id);
     setSelectedKind("agent");
@@ -2621,6 +2648,10 @@ export function useCrew() {
     composerFocus,
     selectAgent,
     setBookmark,
+    bookmarksOpen,
+    bookmarkSaves,
+    openBookmarks,
+    closeBookmarks,
     openInfo,
     openRoutines,
     closePane,
