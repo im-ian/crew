@@ -238,12 +238,13 @@ pub(crate) struct LoginScreen {
     cli: String,
     text: String,
     state: String,
+    step: String,
 }
 
 #[tauri::command(async)]
 pub(crate) fn login_screen(agent: String) -> Result<LoginScreen, String> {
     match client::rpc(Request::LoginScreen { agent }) {
-        Ok(Event::LoginScreen { cli, text, state }) => Ok(LoginScreen { cli, text, state }),
+        Ok(Event::LoginScreen { cli, text, state, step }) => Ok(LoginScreen { cli, text, state, step }),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
         Err(err) => Err(err.to_string()),
