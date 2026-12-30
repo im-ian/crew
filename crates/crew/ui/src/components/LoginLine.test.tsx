@@ -5,7 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
-import { LoginLine, screenParts } from "./LoginLine";
+import { LoginLine, loginUrl, screenParts } from "./LoginLine";
 
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
@@ -14,10 +14,12 @@ vi.mock("../LocaleContext", () => {
 });
 
 const calls: { cmd: string; args: unknown }[] = [];
-let screen = { cli: "claude", text: "", state: "running" };
+let starting: Promise<void> | null = null;
+let screen: { cli: string; text: string; state: string; step?: string } = { cli: "claude", text: "", state: "running" };
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: unknown) => {
     calls.push({ cmd, args });
+    if (cmd === "login_start") await starting;
     return cmd === "login_screen" ? screen : null;
   }),
   convertFileSrc: (path: string) => path,
@@ -40,6 +42,7 @@ afterEach(() => {
   host?.remove();
   document.body.innerHTML = "";
   calls.length = 0;
+  starting = null;
 });
 
 describe("LoginLine", () => {
@@ -74,6 +77,162 @@ describe("LoginLine", () => {
       (document.querySelector(".login-type") as HTMLFormElement).requestSubmit();
     });
     expect(calls).toContainEqual({ cmd: "login_input", args: { agent: "bot-1", data: "abc\r" } });
+  });
+
+  async function openLogin(next: typeof screen) {
+    screen = next;
+    mount(<LoginLine agent="bot-1" text="Claude 로그인이 필요해요." done={false} id="r1" />);
+    await act(async () => {
+      (document.querySelector(".login-line-go") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+  const button = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>(".login-dialog button")].find((b) => b.textContent === label);
+
+  it("is drawn outside the chat's line, which would center and shrink its text", async () => {
+    await openLogin({ cli: "claude", text: "", state: "running" });
+    expect(document.querySelector(".login-dialog")).not.toBeNull();
+    expect(document.querySelector(".login-line .login-dialog")).toBeNull();
+  });
+
+  it("holds the screen's place and says it is loading until the CLI draws", async () => {
+    await openLogin({ cli: "claude", text: "\n  \n", state: "running" });
+    expect(document.querySelector(".login-screen.is-empty")?.textContent).toBe("로그인 화면을 불러오고 있어요.");
+    expect(button("브라우저에서 로그인 열기")).toBeUndefined();
+  });
+
+  it("opens the sign-in page from the main button and keeps the keys", async () => {
+    await openLogin({ cli: "claude", text: "visit: https://claude.ai/oauth/authorize?x=1", state: "running" });
+    const open = button("브라우저에서 로그인 열기")!;
+    expect(open.className).toContain("primary");
+    await act(async () => open.click());
+    expect(calls).toContainEqual({ cmd: "open_url", args: { url: "https://claude.ai/oauth/authorize?x=1" } });
+    await act(async () => button("↓")!.click());
+    expect(calls).toContainEqual({ cmd: "login_input", args: { agent: "bot-1", data: "\x1b[B" } });
+  });
+
+  it("offers another try after a failure, and Escape closes without cancelling", async () => {
+    await openLogin({ cli: "claude", text: "expired", state: "failed" });
+    expect(document.querySelector(".login-hint")?.textContent).toBe("로그인하지 못했어요. 다시 시도해 주세요.");
+    calls.length = 0;
+    await act(async () => button("다시 시도")!.click());
+    expect(calls.some((c) => c.cmd === "login_start")).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector(".login-dialog")).toBeNull();
+    expect(calls.some((c) => c.cmd === "login_cancel")).toBe(false);
+  });
+});
+
+describe("cancelling before the login runs", () => {
+  const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  const press = (label: string) =>
+    act(async () => {
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!.click();
+    });
+  const cancels = () => calls.filter((c) => c.cmd === "login_cancel").length;
+
+  it("closes at once, and stops the login once it has started", async () => {
+    let go = () => {};
+    starting = new Promise((r) => (go = r));
+    screen = { cli: "claude", text: "", state: "none" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await press("취소");
+    expect(document.querySelector(".login-dialog")).toBeNull();
+    expect(cancels()).toBe(0);
+    go();
+    await flush();
+    expect(cancels()).toBe(1);
+  });
+
+  it("leaves the login of a window opened since", async () => {
+    let go = () => {};
+    starting = new Promise((r) => (go = r));
+    screen = { cli: "claude", text: "", state: "none" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await press("취소");
+    await press("로그인");
+    go();
+    await flush();
+    expect(document.querySelector(".login-dialog")).not.toBeNull();
+    expect(cancels()).toBe(0);
+  });
+
+  it("closes and cancels while it checks whether a login is needed", async () => {
+    screen = { cli: "claude", text: "", state: "running", step: "checking" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await flush();
+    expect(document.querySelector(".login-screen.is-empty")?.textContent).toBe("로그인 화면을 불러오고 있어요.");
+    await press("취소");
+    expect(document.querySelector(".login-dialog")).toBeNull();
+    expect(cancels()).toBe(1);
+  });
+
+  it.each([
+    ["checking", "", true],
+    ["starting", "", false],
+    ["open", "https://claude.ai/oauth/authorize?x=1", false],
+    ["finishing", "https://claude.ai/oauth/authorize?x=1", true],
+    [undefined, "https://claude.ai/oauth/authorize?x=1", false],
+  ])("at step %s, takes keys only when the CLI can", async (step, text, off) => {
+    screen = { cli: "claude", text, state: "running", step };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await flush();
+    const keys = [...document.querySelectorAll<HTMLInputElement | HTMLButtonElement>(".login-type input, .login-type button")];
+    expect(keys.length).toBe(6);
+    expect(keys.every((k) => k.disabled === off)).toBe(true);
+    expect(!!document.querySelector(".login-open")).toBe(!!text && !off);
+  });
+
+  it("says a login that ran is done, not that it was not needed", async () => {
+    screen = { cli: "claude", text: "Login successful.", state: "done" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await flush();
+    expect(document.querySelector(".login-hint")?.textContent).toBe("다시 로그인했어요.");
+  });
+
+  it("says so when the CLI was signed in already", async () => {
+    screen = { cli: "claude", text: "", state: "done" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await flush();
+    expect(document.querySelector(".login-hint")?.textContent).toBe("이미 로그인되어 있어요.");
+    expect(document.querySelector(".login-screen.is-empty")?.textContent).toBe("멈춘 메시지를 다시 보낼게요.");
+  });
+});
+
+describe("loginUrl", () => {
+  it("takes the sign-in page, not the CLI's own server or a help page", () => {
+    const codex =
+      "Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to:\n\nhttps://auth.openai.com/oauth/authorize?a=1";
+    expect(loginUrl(codex)).toBe("https://auth.openai.com/oauth/authorize?a=1");
+    expect(loginUrl("Open https://github.com/login/device.")).toBe("https://github.com/login/device");
+    expect(loginUrl("Terms: https://example.com/terms")).toBeNull();
+    expect(loginUrl("Loading")).toBeNull();
+  });
+
+  it.each([79, 98, 99, 100, 150, 400])("takes Claude's address at %i characters, with the prompt right under it", (n) => {
+    const url = "https://claude.example/oauth/authorize?code=true&state=".padEnd(n, "a");
+    expect(url.length).toBe(n);
+    expect(loginUrl(`Opening browser to sign in…\n${url}\nPaste code here if prompted > `)).toBe(url);
+  });
+
+  it("does not offer an address the CLI broke over two lines", () => {
+    const head = "https://example.com/oauth?".padEnd(100, "a");
+    expect(loginUrl(`${head}\nbbbb`)).toBeNull();
+    expect(loginUrl(`${head}\n&state=b (press c to copy)`)).toBeNull();
+    expect(loginUrl(`${head}\n\nPaste code:`)).toBe(head);
+    // The terminal's own wrapping comes back as one line.
+    expect(loginUrl(`${head}bbbb\nPaste code:`)).toBe(`${head}bbbb`);
   });
 });
 

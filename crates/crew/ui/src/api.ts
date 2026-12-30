@@ -143,6 +143,8 @@ export type LoginScreen = {
   cli: string;
   text: string;
   state: "none" | "running" | "done" | "failed" | "cancelled";
+  /** Where a running login is: `checking`, `starting`, `open`, `finishing`. An older daemon leaves it out. */
+  step?: string;
 };
 
 /** One thumbs up or down the user left on a bot's reply (feedback.rs). */

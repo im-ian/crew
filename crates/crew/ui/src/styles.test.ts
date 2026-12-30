@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DANCE_MS } from "./botSignals";
 
@@ -126,6 +126,29 @@ describe("styles.css", () => {
     for (const t of themes)
       for (const token of ["--track:", "--track-deep:", "--track-line:", "--track-on:", "--track-on-ink:", "--track-on-shadow:"])
         expect(t, token).toContain(token);
+  });
+
+  // A token nobody defines drops its whole declaration without a word: the login
+  // window lost its padding to a `--space-3`. A `var()` with a fallback is fine.
+  it("uses no token that is not defined", () => {
+    const dir = new URL(".", import.meta.url);
+    const files = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter(
+      (f) => /\.(css|tsx?)$/.test(f) && !/\.test\.tsx?$/.test(f),
+    );
+    const texts = files.map((f) => [f, readFileSync(new URL(f.replace(/\\/g, "/"), dir), "utf8").replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ""))] as const);
+    // Declared in a stylesheet, or set from code: `style={{ ["--x" as string]: … }}`, `setProperty("--x", …)`.
+    const known = new Set(
+      texts.flatMap(([f, text]) =>
+        [...text.matchAll(f.endsWith(".css") ? /(--[\w-]+)\s*:/g : /["'`](--[\w-]+)["'`]/g)].map((m) => m[1]),
+      ),
+    );
+    const missing = texts.flatMap(([f, text]) =>
+      [...text.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)]
+        .filter((m) => !known.has(m[1]))
+        .map((m) => `${f}:${text.slice(0, m.index).split("\n").length} ${m[1]}`),
+    );
+    expect(known.size).toBeGreaterThan(100);
+    expect(missing).toEqual([]);
   });
 
   it("closes every block it opens", () => {
