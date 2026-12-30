@@ -10,7 +10,7 @@ import { fileSrc } from "../transport";
 import { isCrewUpload } from "../uploadGone";
 import { isLongPress } from "../mobile";
 import { isWeb, openInTab } from "../web";
-import { ContextMenu } from "./ContextMenu";
+import { ContextMenu, useMenuDismiss } from "./ContextMenu";
 import { copyText } from "./CopyButton";
 import { fileMedia, splitFilePath } from "./FileView";
 import { Modal } from "./Modal";
@@ -104,27 +104,16 @@ export function FileMenu({
         }
       : null;
 
-  const open = !!menu;
-  useEffect(() => {
-    if (!open) return;
-    const close = () => {
+  // Escape is taken above, from the start of the app.
+  useMenuDismiss(
+    !!menu,
+    ".file-menu",
+    () => {
       asked.current += 1;
       setMenu(null);
-    };
-    const outside = (e: Event) => {
-      if (!(e.target instanceof Element && e.target.closest(".file-menu"))) close();
-    };
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("wheel", outside, true);
-    window.addEventListener("blur", close);
-    window.addEventListener("resize", close);
-    return () => {
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("wheel", outside, true);
-      window.removeEventListener("blur", close);
-      window.removeEventListener("resize", close);
-    };
-  }, [open]);
+    },
+    false,
+  );
 
   useEffect(() => {
     if (trashing) cancelRef.current?.focus();

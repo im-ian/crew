@@ -30,7 +30,7 @@
 //! What masks rows goes by the values to mask (`secrets::masks`), which have
 //! a lock of their own, held only to copy them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use super::{
     disk, flush_locked, forget_dirty, is_dirty, mark_dirty, now_ms, persist, persist_path,
     read_held, redo_path, scan, settle, stamp_of, summarize, waits_on_user_row, write_rows, Disk,
-    DiskGuard, ReadIn, Rows, Scan, Scanned, Stamp, Stored, Summary,
+    row_of, DiskGuard, ReadIn, Rows, Scan, Scanned, Stamp, Stored, Summary,
 };
 use crate::protocol::{ChatMessage, Role};
 
@@ -601,6 +601,58 @@ pub(super) fn with_rows_at<R>(key: &str, mut f: impl FnMut(RowsAt<'_>) -> R) -> 
                 }
             }
         }
+    }
+}
+
+/// The rows of `key` whose ids are in `ids`, or None when the chat could not
+/// be read, so a caller that deletes by what is missing deletes nothing. A
+/// parked chat stays parked, and only lines naming one of the ids are parsed.
+pub(super) fn rows_by_id(key: &str, ids: &HashSet<&str>) -> Option<HashMap<String, ChatMessage>> {
+    let _inside = Inside::enter();
+    if let Some(Slot::Loaded(chat)) = chats().get(key) {
+        if chat.disk.unread {
+            return None;
+        }
+    }
+    let pick = |rows: &[ChatMessage]| {
+        rows.iter().filter(|m| ids.contains(m.id.as_str())).map(|m| (m.id.clone(), m.clone())).collect()
+    };
+    match look(key, true, pick) {
+        Ok(found) => Some(found),
+        Err(None) => None,
+        Err(Some(mut stored)) => {
+            let mut found = HashMap::new();
+            while let Some(line) = stored.next_line() {
+                if !named(line, ids) {
+                    continue;
+                }
+                if let Some(row) = row_of(line).filter(|m| ids.contains(m.id.as_str())) {
+                    found.insert(row.id.clone(), row);
+                }
+            }
+            match stored.finish() {
+                Ok(()) => Some(found),
+                Err(err) => {
+                    drop(stored);
+                    read_failed(key, &err);
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Whether `line` may be the row of one of `ids`: its first `"id"` is one, or
+/// it cannot be told without parsing.
+fn named(line: &[u8], ids: &HashSet<&str>) -> bool {
+    const KEY: &[u8] = b"\"id\":\"";
+    let Some(at) = line.windows(KEY.len()).position(|w| w == KEY) else {
+        return true;
+    };
+    let rest = &line[at + KEY.len()..];
+    match rest.iter().position(|b| *b == b'"' || *b == b'\\') {
+        Some(end) if rest[end] == b'"' => std::str::from_utf8(&rest[..end]).is_ok_and(|id| ids.contains(id)),
+        _ => true,
     }
 }
 

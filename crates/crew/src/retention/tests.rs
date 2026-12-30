@@ -591,3 +591,20 @@ fn with_no_chats_the_clock_is_not_looked_at() {
         assert_eq!((state.checked, state.held_since, state.held_seen), (NOW, Some(NOW + 10 * DAY), NOW + 10 * DAY));
     });
 }
+
+#[test]
+fn a_bookmarked_row_stays() {
+    with_home("retain-bookmarks", || {
+        keeps_thirty();
+        write_chat("retain-marked", &[row("kept", days(45)), row("old", days(44)), row("new", days(1))]);
+        crate::bookmarks::set("retain-marked", "kept", true, NOW).unwrap();
+        let keys = ["retain-marked".to_string()];
+        assert_eq!(preview(&keys, Keep::parse("30").unwrap(), NOW).rows, 1);
+
+        round(&keys, |_| Chat::Free, NOW);
+
+        assert_eq!(file_ids("retain-marked"), ["kept", "new"]);
+        // Only a bookmarked row is old now: nothing to take.
+        assert!(round(&keys, |_| Chat::Free, NOW).removed.is_empty());
+    });
+}

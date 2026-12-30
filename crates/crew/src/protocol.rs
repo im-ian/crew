@@ -296,6 +296,15 @@ pub enum Request {
     PictureQuotes {
         agent: String,
     },
+    /// Every live chat's bookmarked messages, newest message first.
+    Bookmarks,
+    /// Bookmark message `id` of `agent`'s chat, or take the bookmark off. Only
+    /// the user does this.
+    SetBookmark {
+        agent: String,
+        id: String,
+        on: bool,
+    },
     /// The end of a chat, not all of it: rows from `start` (or the last
     /// `tail`), widened to hold `need` and the rows after `since_ts`.
     /// A card still waiting above that start is named beside the rows.
@@ -1073,6 +1082,10 @@ pub enum Event {
         agent: String,
         quotes: Vec<PictureQuote>,
     },
+    /// What `Request::Bookmarks` asked for.
+    Bookmarks {
+        items: Vec<BookmarkItem>,
+    },
     /// A login's screen as text, and how it stands: running, done, failed,
     /// cancelled, or none before one ran. Never stored.
     LoginScreen {
@@ -1331,6 +1344,9 @@ pub struct AgentInfo {
     pub api_key: Option<String>,
     #[serde(default)]
     pub routines: Vec<Routine>,
+    /// The ids of the messages the user bookmarked in this chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
     /// One line for the work a teammate just handed this bot. About 40
@@ -2157,6 +2173,31 @@ pub struct PictureQuote {
     pub path: String,
     pub ts: u64,
     pub note: String,
+}
+
+/// One line of the bookmark list. Its words are read from the chat each time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookmarkItem {
+    /// The chat it is in.
+    pub agent: String,
+    pub id: String,
+    /// The user wrote it; else the bot did.
+    pub mine: bool,
+    /// When the message was sent, and when it was bookmarked.
+    pub ts: u64,
+    pub at: u64,
+    /// The start of its words; empty when it holds only attachments.
+    pub preview: String,
+    /// `image` or `file`, when it holds an attachment. A picture is named
+    /// before a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<String>,
+    /// That attachment's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Where a picture is, to show it small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

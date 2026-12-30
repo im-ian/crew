@@ -180,6 +180,8 @@ export type SubBot = {
 };
 
 export type AgentInfo = {
+  /** The ids of the messages the user bookmarked in this chat. */
+  bookmarks?: string[];
   id: string;
   name: string;
   status: AgentStatus;
