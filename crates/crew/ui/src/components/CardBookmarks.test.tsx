@@ -121,6 +121,7 @@ describe("a bookmark on a card", () => {
     draw(msg({ choice: question("answered") }));
     act(() => $(".card-row .choice-card").click());
     expect($(".card-row").classList.contains("show-actions")).toBe(true);
+    expect($(".card-row > .msg-actions time.msg-time")).not.toBeNull();
     act(() => $(".card-row > .msg-actions .bookmark-btn").click());
     expect(onBookmark).toHaveBeenLastCalledWith("r1", true, card);
     off();

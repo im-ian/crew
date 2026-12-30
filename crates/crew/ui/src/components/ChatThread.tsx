@@ -2345,7 +2345,7 @@ function IncomingView({
         )}
         {queued ? <QueueWait /> : null}
         {(m.choice && !routed) || m.secret || m.approval ? (
-          <CardRow id={m.id}>
+          <CardRow id={m.id} time={<MsgTime ts={m.ts} />}>
           {m.choice && !routed ? (
             <ChoiceCard
               key={m.choice.id}
@@ -5255,6 +5255,18 @@ function ThreadTime({ ts, label }: { ts: number; label: string }) {
   );
 }
 
+/** When a message was written, at the start of its buttons. */
+function MsgTime({ ts }: { ts: number }) {
+  const { locale } = useLocale();
+  const { day, time } = messageClockParts(ts, locale);
+  return time ? (
+    <time className="msg-time" dateTime={new Date(ts).toISOString()}>
+      {day ? <span className="msg-time-day">{day}</span> : null}
+      <span className="msg-time-clock">{time}</span>
+    </time>
+  ) : null;
+}
+
 export function MsgActions({
   copy,
   ts = 0,
@@ -5270,17 +5282,10 @@ export function MsgActions({
   /** 👍 👎 at the chip's end, on a finished bot reply. */
   rate?: ReactNode;
 }) {
-  const { locale } = useLocale();
-  const { day, time } = messageClockParts(ts, locale);
   if (!copy && !onReply && !rate) return null;
   return (
     <div className="msg-actions">
-      {time ? (
-        <time className="msg-time" dateTime={new Date(ts).toISOString()}>
-          {day ? <span className="msg-time-day">{day}</span> : null}
-          <span className="msg-time-clock">{time}</span>
-        </time>
-      ) : null}
+      <MsgTime ts={ts} />
       {copy ? <CopyButton text={copy} /> : null}
       {onReply ? <ReplyButton onClick={onReply} /> : null}
       {onReply && id ? <BookmarkButton id={id} /> : null}

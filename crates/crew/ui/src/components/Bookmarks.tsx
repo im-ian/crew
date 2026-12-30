@@ -159,7 +159,7 @@ export const useCardBookmark = () => useContext(CardContext);
  * screen, their bookmark button. The right click menu presses that button too.
  * Nothing of the card goes into the bookmark: it names the message.
  */
-export function CardRow({ id, children }: { id: string; children: ReactNode }) {
+export function CardRow({ id, time, children }: { id: string; time?: ReactNode; children: ReactNode }) {
   const bookmark = useBookmark(id, CARD);
   const card = bookmark ? { on: bookmark.on, toggle: () => bookmark.set(!bookmark.on) } : null;
   return (
@@ -168,6 +168,7 @@ export function CardRow({ id, children }: { id: string; children: ReactNode }) {
       <BookmarkMark id={id} part={CARD} />
       {card ? (
         <div className="msg-actions">
+          {time}
           <BookmarkButton id={id} part={CARD} />
         </div>
       ) : null}
