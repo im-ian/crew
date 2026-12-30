@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../LocaleContext";
+import type { AgentInfo, BookmarkPart } from "../types";
 import { BOOKMARK_MOVE_MS, BookmarkButton, BookmarkMark, BookmarkProvider } from "./Bookmarks";
 import { BubbleMenu } from "./BubbleMenu";
 
@@ -15,7 +16,7 @@ let reply: ReturnType<typeof vi.fn<() => void>>;
 
 function Balloon({ marked }: { marked: string[] }) {
   return (
-    <BookmarkProvider ids={marked} onSet={onSet}>
+    <BookmarkProvider agent={{ id: "dev", bookmarks: marked } as AgentInfo} onSet={onSet}>
       <div className="bubble-row">
         <div className="bubble">
           words <a href="#x">link</a>
@@ -70,11 +71,11 @@ describe("bookmarks on a balloon", () => {
     show();
     expect(document.querySelector(".bookmark-mark")).toBeNull();
     act(() => $(".bookmark-btn").click());
-    expect(onSet).toHaveBeenLastCalledWith("m1", true);
+    expect(onSet).toHaveBeenLastCalledWith("m1", true, undefined);
     show(["m1"]);
     expect(document.querySelector(".bookmark-mark")).not.toBeNull();
     act(() => $(".bookmark-btn").click());
-    expect(onSet).toHaveBeenLastCalledWith("m1", false);
+    expect(onSet).toHaveBeenLastCalledWith("m1", false, undefined);
   });
 
   it("opens reply, copy and bookmark on a right click", () => {
@@ -86,7 +87,7 @@ describe("bookmarks on a balloon", () => {
     expect(rows()).toHaveLength(0);
     rightClick($(".bubble"));
     act(() => rows()[2].click());
-    expect(onSet).toHaveBeenLastCalledWith("m1", true);
+    expect(onSet).toHaveBeenLastCalledWith("m1", true, undefined);
   });
 
   it("adds the message's thumbs, from any of its balloons", () => {
@@ -224,5 +225,46 @@ describe("how a bookmark moves", () => {
     show(["m1"]);
     expect(mark()).not.toBeNull();
     expect(moving()).toBe(0);
+  });
+});
+
+describe("the words, the card and a picture of one message", () => {
+  const card: BookmarkPart = { kind: "card" };
+  const picture: BookmarkPart = { kind: "image", path: "/tmp/한 글 1.png" };
+  const parts = [["words", undefined], ["card", card], ["picture", picture]] as const;
+
+  const draw = (on: readonly (BookmarkPart | undefined)[]) =>
+    act(() =>
+      root.render(
+        <LocaleProvider>
+          <BookmarkProvider
+            agent={{
+              id: "dev",
+              bookmarks: on.includes(undefined) ? ["m1"] : [],
+              bookmarked_parts: on.filter((p): p is BookmarkPart => !!p).map((part) => ({ id: "m1", part })),
+            } as unknown as AgentInfo}
+            onSet={onSet}
+          >
+            {parts.map(([name, part]) => (
+              <div key={name} data-part={name}>
+                <BookmarkMark id="m1" part={part} />
+                <BookmarkButton id="m1" part={part} />
+              </div>
+            ))}
+          </BookmarkProvider>
+        </LocaleProvider>,
+      ),
+    );
+
+  it.each(parts)("pressing the %s moves and marks that one alone", (name, part) => {
+    draw([]);
+    act(() => $(`[data-part="${name}"] .bookmark-btn`).click());
+    expect(onSet).toHaveBeenLastCalledWith("m1", true, part);
+    draw([part]);
+    for (const [other] of parts) {
+      const moved = document.querySelectorAll(`[data-part="${other}"] .bookmark-in`).length;
+      const marks = document.querySelectorAll(`[data-part="${other}"] .bookmark-mark`).length;
+      expect([other, moved, marks]).toEqual(other === name ? [other, 2, 1] : [other, 0, 0]);
+    }
   });
 });

@@ -5,20 +5,26 @@ import { useT } from "../LocaleContext";
 import { replyRow, type SwipeRow } from "../swipeReply";
 import { ContextMenu, useMenuDismiss, type MenuEntry } from "./ContextMenu";
 
+/** A balloon, or a message's cards. */
+type Hit = SwipeRow | { card: HTMLElement };
+
 /** What keeps the menu it has: a link, a picture, a file, a box to type in. */
 const OWN_MENU =
   "a, button, img, video, audio, input, textarea, [contenteditable='true'], [data-file-label], .md-gallery, .choice-card";
+/** The same inside a card. Its own buttons have no menu of their own, so the card's opens over them. */
+const CARD_OWN_MENU = "a, img, video, audio, input, textarea, [contenteditable='true'], [data-file-label], .md-gallery";
 
 /**
  * A right click on a balloon, or the menu key on one of its buttons: reply,
- * copy, bookmark, and on a bot's finished reply its two thumbs. Each row
+ * copy, bookmark, and on a bot's finished reply its two thumbs. On a card, its
+ * bookmark alone. Each row
  * presses the message's own button. A file's menu (FileMenu) stops the event before this.
  * With words selected the system's menu stays, and a finger's long press is
  * the system's text selection.
  */
 export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
   const t = useT();
-  const [menu, setMenu] = useState<{ x: number; y: number; hit: SwipeRow } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; hit: Hit } | null>(null);
   const opened = useRef(onOpen);
   opened.current = onOpen;
 
@@ -29,19 +35,23 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
     const onDown = (e: PointerEvent) => {
       press = { selected: !!document.getSelection()?.toString(), touch: e.pointerType === "touch" };
     };
-    const open = (hit: SwipeRow, x: number, y: number) => {
+    const open = (hit: Hit, x: number, y: number) => {
       document.getSelection()?.removeAllRanges();
       opened.current?.();
       setMenu({ x, y, hit });
     };
-    const corner = (hit: SwipeRow) => hit.bubble.getBoundingClientRect();
+    const corner = (hit: Hit) => ("card" in hit ? hit.card : hit.bubble).getBoundingClientRect();
+    const cardAt = (el: Element | null | undefined): Hit | null => {
+      const card = el?.closest<HTMLElement>(".card-row");
+      return card?.querySelector(":scope > .msg-actions .bookmark-btn") ? { card } : null;
+    };
     // The menu key and Shift+F10, on a balloon's focused button. Not every
     // system sends `contextmenu` for them, and preventing this stops it.
     const onKey = (e: KeyboardEvent) => {
       press = null;
       if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
       const at = document.activeElement;
-      const hit = at?.closest(".msg-actions") ? replyRow(at) : null;
+      const hit = cardAt(at?.matches("input, textarea") ? null : at) ?? (at?.closest(".msg-actions") ? replyRow(at) : null);
       if (!hit) return;
       e.preventDefault();
       const box = corner(hit);
@@ -54,8 +64,16 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
       const touch = press?.touch;
       press = null;
       const target = e.target instanceof Element ? e.target : null;
-      const hit = replyRow(target);
-      if (!target || !hit || !hit.bubble.contains(target) || selected || touch || target.closest(OWN_MENU)) {
+      const card = cardAt(target);
+      const hit = card ?? replyRow(target);
+      if (
+        !target ||
+        !hit ||
+        (!("card" in hit) && !hit.bubble.contains(target)) ||
+        selected ||
+        touch ||
+        target.closest(card ? CARD_OWN_MENU : OWN_MENU)
+      ) {
         return setMenu(null);
       }
       e.preventDefault();
@@ -77,7 +95,23 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
   useMenuDismiss(!!menu, ".bubble-menu", () => setMenu(null));
 
   let items: MenuEntry[] = [];
-  if (menu) {
+  if (menu && "card" in menu.hit) {
+    const button = menu.hit.card.querySelector<HTMLElement>(":scope > .msg-actions .bookmark-btn");
+    if (button) {
+      const on = button.dataset.on === "true";
+      items = [
+        {
+          type: "action",
+          label: t(on ? "bookmark.remove" : "bookmark.add"),
+          icon: on ? <BookmarkX size={14} /> : <Bookmark size={14} />,
+          onClick: () => {
+            setMenu(null);
+            button.click();
+          },
+        },
+      ];
+    }
+  } else if (menu && !("card" in menu.hit)) {
     const { row, reply } = menu.hit;
     const button = (which: string) => row.querySelector<HTMLElement>(`:scope > .msg-actions ${which}`);
     const copy = button(".copy-btn:not(.reply-btn):not(.bookmark-btn)");

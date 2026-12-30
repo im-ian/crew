@@ -19,6 +19,11 @@ export function isMarked(a: AgentInfo, id: string, part?: BookmarkPart): boolean
   return !!a.bookmarked_parts?.some((m) => m.id === id && samePart(m.part, part));
 }
 
+/** One name for a message's words, or for one part of it. Both spellings of a picture's path give the same. */
+export function markKey(id: string, part?: BookmarkPart): string {
+  return JSON.stringify([id, part?.kind, part?.kind === "image" ? decodePathPercents(part.path) : null]);
+}
+
 /** `a` with message `id`, or that part of it, marked or not; `null` leaves it as it is. */
 export function withMark(a: AgentInfo, id: string, on: boolean | null, part?: BookmarkPart): AgentInfo {
   if (on === null || isMarked(a, id, part) === on) return a;
@@ -51,7 +56,7 @@ export function holdMarks() {
     /** Call as a list is asked for; pass the answer to `apply`. */
     ask: () => ++clock,
     press(agent: string, id: string, on: boolean, part?: BookmarkPart) {
-      const key = JSON.stringify([agent, id, part?.kind, part?.kind === "image" ? decodePathPercents(part.path) : null]);
+      const key = JSON.stringify([agent, markKey(id, part)]);
       const turn = ++clock;
       // `saved` is what the daemon last said it holds.
       const entry = held.get(key) ?? { agent, id, part, on, saved: !on, turn, done: null };

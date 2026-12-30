@@ -217,6 +217,8 @@ export function useCrew() {
   const [pendingRenameId, setPendingRenameId] = useState<string | null>(null);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  /** The picture or card the jump is to, inside that message. */
+  const [highlightPart, setHighlightPart] = useState<BookmarkPart | null>(null);
   const highlightRef = useRef(highlightId);
   highlightRef.current = highlightId;
   /** Waiting cards that sit above the loaded rows, per chat. */
@@ -660,7 +662,7 @@ export function useCrew() {
   }
 
   /** `focus: false` leaves the keys where they are, as a click on a split half does. */
-  function selectAgent(id: string, highlight: string | null = null, focus = true) {
+  function selectAgent(id: string, highlight: string | null = null, focus = true, part: BookmarkPart | null = null) {
     closeBookmarks();
     // The chat may already be open, so the selection effect would not run.
     setPinnedGroup(null);
@@ -669,6 +671,7 @@ export function useCrew() {
     setSelectedKind("agent");
     setStick(!highlight);
     setHighlightId(highlight);
+    setHighlightPart(part);
     closePane();
     if (focus) focusComposer();
     void refreshMessages();
@@ -2611,10 +2614,12 @@ export function useCrew() {
     searchHits,
     openSearchHit,
     highlightId,
+    highlightPart,
     clearHighlight: () => setHighlightId(null),
     highlightMessage: (id: string) => {
       setStick(false);
       setHighlightId(id);
+      setHighlightPart(null);
     },
     stick,
     setStick,

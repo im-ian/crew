@@ -666,12 +666,12 @@ export function installSwipeReply(doc: Document = document): () => void {
 export function installTapActions(doc: Document = document): () => void {
   const onClick = (e: MouseEvent) => {
     const target = e.target instanceof Element ? e.target : null;
-    const shown = doc.querySelector(".bubble-row.show-actions");
+    const shown = doc.querySelector(".show-actions");
     if (target?.closest(".msg-actions")) return;
     // A picture opens its preview, and nothing else.
-    const row = target?.closest(".msg-media img, .msg-media video") ? null : target?.closest<HTMLElement>(".bubble-row");
+    const row = target?.closest(".msg-media img, .msg-media video") ? null : target?.closest<HTMLElement>(".bubble-row, .card-row");
     const actions = row?.querySelector(":scope > .msg-actions");
-    if (!row || !actions || target?.closest("a, button, input, textarea, summary, [contenteditable='true']") || doc.getSelection()?.toString()) {
+    if (!row || !actions || target?.closest("a, button, label, input, textarea, summary, [contenteditable='true']") || doc.getSelection()?.toString()) {
       shown?.classList.remove("show-actions");
       return;
     }
@@ -681,6 +681,6 @@ export function installTapActions(doc: Document = document): () => void {
   doc.addEventListener("click", onClick);
   return () => {
     doc.removeEventListener("click", onClick);
-    doc.querySelector(".bubble-row.show-actions")?.classList.remove("show-actions");
+    doc.querySelector(".show-actions")?.classList.remove("show-actions");
   };
 }

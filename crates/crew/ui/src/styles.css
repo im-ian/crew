@@ -3921,6 +3921,44 @@ button.sys-note:focus-visible {
   right: auto;
   left: 12px;
 }
+/* A message's cards. It hugs a settled card, so the mark sits on that card's
+   corner; one that fills the message keeps doing so. */
+.card-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+}
+.card-row:has(.choice-stack, .choice-card.is-pending, .approval-card) {
+  align-self: stretch;
+  width: auto;
+}
+/* Over the card's top edge, which its margin sets below the row's. */
+.card-row > .bookmark-mark {
+  top: 0;
+}
+/* A settled permission card is one short line: the mark stands after it. */
+.card-row:has(> .approval-status) > .bookmark-mark {
+  top: auto;
+  bottom: 0;
+  right: auto;
+  left: calc(100% + var(--space-4));
+}
+/* A card's button is for a tapped card on a touch screen. */
+.card-row > .msg-actions {
+  display: none;
+}
+.card-row.flash {
+  border-radius: var(--radius-xl);
+  animation: msg-flash 1.5s var(--ease-out);
+}
+.media-row.flash > .msg-media {
+  border-radius: var(--radius-xl);
+  animation: msg-flash 1.5s var(--ease-out);
+}
 /* While a balloon is swiped to answer it: the chip sits where the arrow comes
    out. `.thread` in the selector outweighs the hover rule above. */
 .thread .bubble-row.is-swiping > .msg-actions {
@@ -13092,6 +13130,18 @@ html.is-web.is-standalone[data-theme="light"]::after {
   }
   .show-actions > .msg-actions .bookmark-btn {
     display: inline-flex;
+  }
+  .card-row.show-actions > .msg-actions {
+    display: flex;
+    position: static;
+    margin-top: var(--space-4);
+    height: 28px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  /* The thumb stays on the balloon's corner, above the buttons that open under it. */
+  .bubble-row.show-actions > .rate-mark {
+    bottom: calc(28px + var(--space-4) - 8px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
