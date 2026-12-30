@@ -1,13 +1,34 @@
-import type { AgentInfo } from "./types";
+import type { AgentInfo, BookmarkPart } from "./types";
 
-/** `a` with message `id` marked or not; `null` leaves it as it is. */
-export function withMark(a: AgentInfo, id: string, on: boolean | null): AgentInfo {
-  if (on === null || !!a.bookmarks?.includes(id) === on) return a;
-  const rest = (a.bookmarks ?? []).filter((x) => x !== id);
-  return { ...a, bookmarks: on ? [...rest, id] : rest };
+const samePart = (a: BookmarkPart, b: BookmarkPart) =>
+  a.kind === "card" ? b.kind === "card" : b.kind === "image" && a.path === b.path;
+
+/** Whether `a` marks message `id`, or that part of it. */
+export function isMarked(a: AgentInfo, id: string, part?: BookmarkPart): boolean {
+  if (!part) return !!a.bookmarks?.includes(id);
+  return !!a.bookmarked_parts?.some((m) => m.id === id && samePart(m.part, part));
 }
 
-type Held = { agent: string; id: string; on: boolean; saved: boolean; turn: number; done: number | null };
+/** `a` with message `id`, or that part of it, marked or not; `null` leaves it as it is. */
+export function withMark(a: AgentInfo, id: string, on: boolean | null, part?: BookmarkPart): AgentInfo {
+  if (on === null || isMarked(a, id, part) === on) return a;
+  if (!part) {
+    const rest = (a.bookmarks ?? []).filter((x) => x !== id);
+    return { ...a, bookmarks: on ? [...rest, id] : rest };
+  }
+  const rest = (a.bookmarked_parts ?? []).filter((m) => m.id !== id || !samePart(m.part, part));
+  return { ...a, bookmarked_parts: on ? [...rest, { id, part }] : rest };
+}
+
+type Held = {
+  agent: string;
+  id: string;
+  part?: BookmarkPart;
+  on: boolean;
+  saved: boolean;
+  turn: number;
+  done: number | null;
+};
 
 /**
  * Keeps a bookmark press on screen until a bot list asked for after it was
@@ -19,11 +40,11 @@ export function holdMarks() {
   return {
     /** Call as a list is asked for; pass the answer to `apply`. */
     ask: () => ++clock,
-    press(agent: string, id: string, on: boolean) {
-      const key = agent + "\n" + id;
+    press(agent: string, id: string, on: boolean, part?: BookmarkPart) {
+      const key = JSON.stringify([agent, id, part?.kind, part?.kind === "image" ? part.path : null]);
       const turn = ++clock;
       // `saved` is what the daemon last said it holds.
-      const entry = held.get(key) ?? { agent, id, on, saved: !on, turn, done: null };
+      const entry = held.get(key) ?? { agent, id, part, on, saved: !on, turn, done: null };
       Object.assign(entry, { on, turn, done: null });
       held.set(key, entry);
       return {
@@ -45,7 +66,7 @@ export function holdMarks() {
       }
       if (!held.size) return list;
       return list.map((a) =>
-        [...held.values()].reduce((bot, h) => (h.agent === bot.id ? withMark(bot, h.id, h.on) : bot), a),
+        [...held.values()].reduce((bot, h) => (h.agent === bot.id ? withMark(bot, h.id, h.on, h.part) : bot), a),
       );
     },
   };

@@ -93,12 +93,40 @@ pub fn bookmark_preview(msg: &ChatMessage) -> (String, Option<Attached>) {
             None => words.extend(line.split_whitespace().map(str::to_string)),
         }
     }
-    let text = words.join(" ");
+    (clip(&words.join(" ")), attached)
+}
+
+/// `text` on one line, as long as a preview may be.
+pub fn clip(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut preview: String = text.chars().take(PREVIEW_MAX).collect();
     if preview.len() < text.len() {
         preview.push('…');
     }
-    (preview, attached)
+    preview
+}
+
+/// The picture of `msg` at `path`, wherever on a line it stands: as written
+/// there, or the same with its escapes undone, as a rendered page holds it.
+pub fn picture_at(msg: &ChatMessage, path: &str) -> Option<Attached> {
+    let text = display_text(msg);
+    let want = crate::web::percent_decode_path(path);
+    text.match_indices("![").find_map(|(at, _)| {
+        let (label, rest) = text[at + 2..].split_once("](")?;
+        let end = match rest.strip_prefix('<') {
+            Some(inner) => inner.find('>')? + 2,
+            None => rest.find(|c: char| c == ')' || c.is_whitespace())?,
+        };
+        // A label over a line break is not one picture.
+        if label.contains('\n') {
+            return None;
+        }
+        let tail = rest[end..].split(')').next().unwrap_or("").trim();
+        let line = format!("![{label}]({} {tail})", &rest[..end]).replace(" )", ")");
+        let found = attachment_line(&line)?;
+        let media = tail == "\"video\"" || tail == "\"audio\"";
+        (!media && crate::web::percent_decode_path(&found.path) == want).then_some(found)
+    })
 }
 
 /// A whole line that is one picture, clip or file, as the composer and a

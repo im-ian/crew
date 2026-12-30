@@ -597,7 +597,7 @@ fn a_bookmarked_row_stays() {
     with_home("retain-bookmarks", || {
         keeps_thirty();
         write_chat("retain-marked", &[row("kept", days(45)), row("old", days(44)), row("new", days(1))]);
-        crate::bookmarks::set("retain-marked", "kept", true, NOW).unwrap();
+        crate::bookmarks::set("retain-marked", "kept", None, true, NOW).unwrap();
         let keys = ["retain-marked".to_string()];
         assert_eq!(preview(&keys, Keep::parse("30").unwrap(), NOW).rows, 1);
 

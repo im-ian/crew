@@ -53,6 +53,7 @@ import type {
   TextFile,
   FileStamp,
   SkillUse,
+  BookmarkPart,
 } from "./types";
 import type { Steer } from "./deliveryPref";
 
@@ -352,8 +353,9 @@ export const api = {
       sinceTs: page.sinceTs ?? null,
       rev: page.rev ?? null,
     }),
-  /** Bookmarks a message, or takes the bookmark off. */
-  setBookmark: (agent: string, id: string, on: boolean) => invoke<void>("set_bookmark", { agent, id, on }),
+  /** Bookmarks a message or one part of it, or takes that bookmark off. */
+  setBookmark: (agent: string, id: string, on: boolean, part?: BookmarkPart) =>
+    invoke<void>("set_bookmark", { agent, id, on, part }),
   /**
    * How far each chat has been read, on any device (the window or a paired
    * phone), by chat key. A device keeps its own copy too; the later wins.

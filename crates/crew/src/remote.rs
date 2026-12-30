@@ -2581,6 +2581,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 api_key: None,
                 routines: Vec::new(),
                 bookmarks: Vec::new(),
+                bookmarked_parts: Vec::new(),
                 preview: None,
                 last_ts: 0,
                 suggest: None,

@@ -18,6 +18,18 @@ describe("a bookmark press against the bot list", () => {
     expect(shown(marks.apply(list(), marks.ask()))).toEqual([]);
   });
 
+  it("holds a picture and a card apart from the message's words", () => {
+    const marks = holdMarks();
+    marks.press("dev", "a", true, { kind: "image", path: "/a.png" });
+    marks.press("dev", "a", true, { kind: "card" });
+    const [bot] = marks.apply(list("a"), marks.ask());
+    expect(bot.bookmarks).toEqual(["a"]);
+    expect(bot.bookmarked_parts).toEqual([
+      { id: "a", part: { kind: "image", path: "/a.png" } },
+      { id: "a", part: { kind: "card" } },
+    ]);
+  });
+
   it("does not let an earlier refusal undo a later press", () => {
     const marks = holdMarks();
     const first = marks.press("dev", "a", true);

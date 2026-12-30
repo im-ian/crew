@@ -21,7 +21,7 @@ use crate::cron;
 use crate::headless::{self, GiveBack, HeadlessSession};
 use crate::interrupt::UserSendAction;
 use crate::paths;
-use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, BookmarkItem, ChatMessage, Event, Request, Role, SkillUse};
+use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, BookmarkItem, BookmarkPart, BookmarkRef, ChatMessage, Event, Request, Role, SkillUse};
 use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
@@ -9277,7 +9277,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             Ok(items) => Event::Bookmarks { items },
             Err(message) => Event::Error { message },
         }],
-        Request::SetBookmark { agent, id, on } => vec![match set_bookmark(&agent, &id, on) {
+        Request::SetBookmark { agent, id, on, part } => vec![match set_bookmark(&agent, &id, part, on) {
             Ok(()) => Event::Ok,
             Err(err) => Event::Error { message: err.to_string() },
         }],
@@ -9616,6 +9616,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 api_key: cfg.and_then(|c| c.key_name().map(str::to_string)),
                 routines: cfg.map(|c| c.routines.clone()).unwrap_or_default(),
                 bookmarks: Vec::new(),
+                bookmarked_parts: Vec::new(),
                 preview: None,
                 last_ts: 0,
                 suggest: None,
@@ -9693,7 +9694,13 @@ fn list_agents() -> Vec<AgentInfo> {
     // A file that does not read marks no balloon; the list says why.
     let mut marks = crate::bookmarks::all().unwrap_or_default();
     for a in &mut list {
-        a.bookmarks = marks.remove(&a.id).unwrap_or_default().into_iter().map(|m| m.id).collect();
+        (a.bookmarks, a.bookmarked_parts) = (Vec::new(), Vec::new());
+        for m in marks.remove(&a.id).unwrap_or_default() {
+            match m.part {
+                None => a.bookmarks.push(m.id),
+                Some(part) => a.bookmarked_parts.push(BookmarkRef { id: m.id, part }),
+            }
+        }
     }
     // Read only when the setting is on: the window asks for this list often.
     if paths::lead_only_notify() {
@@ -9778,20 +9785,77 @@ fn known_chat(id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn set_bookmark(agent: &str, id: &str, on: bool) -> anyhow::Result<()> {
+fn set_bookmark(agent: &str, id: &str, mut part: Option<BookmarkPart>, on: bool) -> anyhow::Result<()> {
     known_chat(agent)?;
     // Not across a retention round, which keeps the rows it read as bookmarked.
     let _held = crate::retention::hold();
-    // One whose row is gone can always be taken off.
-    if on && !crate::transcript::any_row(agent, |m| m.id == id) {
-        anyhow::bail!("that message is not in the chat");
+    let row = crate::transcript::rows_by_id(agent, &HashSet::from([id])).and_then(|mut rows| rows.remove(id));
+    if let Some(BookmarkPart::Image { path }) = &mut part {
+        // Kept as the message writes it, however the window spelled it.
+        match row.as_ref().and_then(|r| crate::rows::picture_at(r, path)) {
+            Some(found) => *path = found.path,
+            None if on => anyhow::bail!("that picture is not in the message"),
+            None => {}
+        }
     }
-    crate::bookmarks::set(agent, id, on, crate::retention::now_ms()).map_err(anyhow::Error::msg)
+    // One whose row is gone can always be taken off.
+    if on {
+        let Some(row) = &row else {
+            anyhow::bail!("that message is not in the chat");
+        };
+        if part == Some(BookmarkPart::Card) && card_of(row).is_none() {
+            anyhow::bail!("that message holds no card");
+        }
+    }
+    crate::bookmarks::set(agent, id, part.as_ref(), on, crate::retention::now_ms()).map_err(anyhow::Error::msg)
+}
+
+/// The card a row holds, and its line in the bookmark list. A secret card gives
+/// none: its names stay in the chat.
+fn card_of(row: &ChatMessage) -> Option<(&'static str, String)> {
+    if let Some(card) = &row.choice {
+        let title = card.title.clone().or_else(|| card.questions.first().map(|q| q.question.clone()));
+        Some(("question", crate::rows::clip(&title.unwrap_or_default())))
+    } else if row.secret.is_some() {
+        Some(("secret", String::new()))
+    } else if row.approval.is_some() {
+        Some(("approval", crate::rows::bookmark_preview(row).0))
+    } else {
+        None
+    }
+}
+
+/// The list line of one bookmark, or None when what it points at is gone.
+fn bookmark_item(agent: &str, mark: &crate::bookmarks::Mark, row: &ChatMessage) -> Option<BookmarkItem> {
+    let (card, preview, attached) = match &mark.part {
+        None => {
+            let (preview, attached) = crate::rows::bookmark_preview(row);
+            (None, preview, attached)
+        }
+        Some(BookmarkPart::Image { path }) => (None, String::new(), Some(crate::rows::picture_at(row, path)?)),
+        Some(BookmarkPart::Card) => {
+            let (kind, title) = card_of(row)?;
+            (Some(kind), title, None)
+        }
+    };
+    Some(BookmarkItem {
+        agent: agent.to_string(),
+        id: mark.id.clone(),
+        mine: row.role == Role::User,
+        ts: row.ts,
+        at: mark.at,
+        part: mark.part.clone(),
+        card: card.map(str::to_string),
+        preview,
+        attachment: attached.as_ref().map(|a| if a.image { "image" } else { "file" }.to_string()),
+        name: attached.as_ref().map(|a| a.name.clone()),
+        path: attached.filter(|a| a.image).map(|a| a.path),
+    })
 }
 
 /// Every live chat's bookmarks, newest message first. A bot put away is not listed.
-/// A bookmark whose message is gone is dropped from the file too, unless its
-/// chat could not be read.
+/// A bookmark whose message or part is gone is dropped from the file too, unless
+/// its chat could not be read.
 fn bookmark_list() -> Result<Vec<BookmarkItem>, String> {
     let mut items = Vec::new();
     for (agent, marks) in crate::bookmarks::all()? {
@@ -9801,33 +9865,22 @@ fn bookmark_list() -> Result<Vec<BookmarkItem>, String> {
         // A bookmark set meanwhile is not taken for one whose row is gone.
         let _held = crate::retention::hold();
         let ids: HashSet<&str> = marks.iter().map(|m| m.id.as_str()).collect();
-        let Some(mut rows) = crate::transcript::rows_by_id(&agent, &ids) else {
+        let Some(rows) = crate::transcript::rows_by_id(&agent, &ids) else {
             continue;
         };
-        let mut gone = HashSet::new();
+        let mut gone = Vec::new();
         for mark in &marks {
-            let Some(row) = rows.remove(&mark.id) else {
-                gone.insert(mark.id.clone());
-                continue;
-            };
-            let (preview, attached) = crate::rows::bookmark_preview(&row);
-            items.push(BookmarkItem {
-                agent: agent.clone(),
-                id: mark.id.clone(),
-                mine: row.role == Role::User,
-                ts: row.ts,
-                at: mark.at,
-                preview,
-                attachment: attached.as_ref().map(|a| if a.image { "image" } else { "file" }.to_string()),
-                name: attached.as_ref().map(|a| a.name.clone()),
-                path: attached.filter(|a| a.image).map(|a| a.path),
-            });
+            match rows.get(&mark.id).and_then(|row| bookmark_item(&agent, mark, row)) {
+                Some(item) => items.push(item),
+                None => gone.push(mark.clone()),
+            }
         }
         if !gone.is_empty() {
             let _ = crate::bookmarks::forget(&agent, &gone);
         }
     }
-    items.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| a.id.cmp(&b.id)));
+    // The parts of one message stay in the order they were put in.
+    items.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| a.id.cmp(&b.id)).then_with(|| a.at.cmp(&b.at)));
     Ok(items)
 }
 
@@ -28617,7 +28670,7 @@ mod bookmark_tests {
     fn a_bot_cannot_read_or_change_bookmarks() {
         for caller in [Caller::Bot("a".into()), Caller::Terminal, Caller::Escaped] {
             assert!(authorize(&caller, Request::Bookmarks).is_err());
-            assert!(authorize(&caller, Request::SetBookmark { agent: "a".into(), id: "1".into(), on: true }).is_err());
+            assert!(authorize(&caller, Request::SetBookmark { agent: "a".into(), id: "1".into(), on: true, part: None }).is_err());
         }
         assert!(authorize(&Caller::App, Request::Bookmarks).is_ok());
     }
@@ -28634,11 +28687,11 @@ mod bookmark_tests {
             let second = say("bm-b", "![shot](/tmp/shot.png)");
             pause();
             let third = say("bm-a", "세 번째");
-            assert!(set_bookmark("bm-a", "no-such-row", true).is_err());
-            assert!(set_bookmark("nobody", &first, true).is_err());
+            assert!(set_bookmark("bm-a", "no-such-row", None, true).is_err());
+            assert!(set_bookmark("nobody", &first, None, true).is_err());
             // Put in oldest last: the list goes by the message, not by this.
             for (bot, id) in [("bm-a", &third), ("bm-b", &second), ("bm-a", &first)] {
-                set_bookmark(bot, id, true).unwrap();
+                set_bookmark(bot, id, None, true).unwrap();
                 pause();
             }
             let want = |id: &String, bot: &str, text: &str| (bot.to_string(), id.clone(), text.to_string());
@@ -28660,7 +28713,7 @@ mod bookmark_tests {
             assert_eq!(listed().len(), 2);
             assert_eq!(marked("bm-a"), [first.clone()], "dropped from the file too");
 
-            set_bookmark("bm-b", &second, false).unwrap();
+            set_bookmark("bm-b", &second, None, false).unwrap();
             assert!(marked("bm-b").is_empty());
             for bot in ["bm-a", "bm-b"] {
                 remove_agent(bot).unwrap();
@@ -28670,11 +28723,58 @@ mod bookmark_tests {
     }
 
     #[test]
+    fn pictures_and_cards_are_bookmarked_apart_from_the_words() {
+        paths::testing::with_home("bookmark-parts", || {
+            fake_bot("bm-part", "");
+            let id = say("bm-part", "두 장이에요\n\n![앞](/tmp/a.png) ![](</tmp/내 사진.png>)\n![영상](/tmp/c.mp4 \"video\")");
+            let image = |path: &str| Some(BookmarkPart::Image { path: path.into() });
+            assert!(set_bookmark("bm-part", &id, image("/tmp/none.png"), true).is_err());
+            assert!(set_bookmark("bm-part", &id, image("/tmp/c.mp4"), true).is_err());
+            assert!(set_bookmark("bm-part", &id, Some(BookmarkPart::Card), true).is_err());
+            set_bookmark("bm-part", &id, None, true).unwrap();
+            // As a rendered page spells it; kept as the message writes it.
+            set_bookmark("bm-part", &id, image("/tmp/%EB%82%B4%20%EC%82%AC%EC%A7%84.png"), true).unwrap();
+            let items = bookmark_list().unwrap();
+            let shot = items.iter().find(|b| b.part.is_some()).unwrap();
+            assert_eq!(shot.part, image("/tmp/내 사진.png"));
+            assert_eq!((shot.preview.as_str(), shot.attachment.as_deref()), ("", Some("image")));
+            assert_eq!(shot.name.as_deref(), Some("내 사진.png"));
+            assert_eq!(shot.path.as_deref(), Some("/tmp/내 사진.png"));
+            assert_eq!(items.len(), 2);
+            let bot = list_agents().into_iter().find(|a| a.id == "bm-part").unwrap();
+            assert_eq!(bot.bookmarks, [id.clone()]);
+            assert_eq!(bot.bookmarked_parts, [BookmarkRef { id: id.clone(), part: image("/tmp/내 사진.png").unwrap() }]);
+            set_bookmark("bm-part", &id, image("/tmp/내 사진.png"), false).unwrap();
+            assert_eq!(marked("bm-part"), [id.clone()]);
+            remove_agent("bm-part").unwrap();
+        });
+    }
+
+    #[test]
+    fn a_card_is_listed_by_its_title_and_a_secret_card_by_nothing() {
+        let mut row = ChatMessage {
+            choice: Some(Box::new(serde_json::from_value(serde_json::json!({
+                "id": "c", "title": "배포\n방식", "questions": [{ "question": "어느 쪽?" }]
+            })).unwrap())),
+            ..serde_json::from_value(serde_json::json!({ "id": "m", "role": "assistant", "from": "a", "text": "", "ts": 1 })).unwrap()
+        };
+        assert_eq!(card_of(&row), Some(("question", "배포 방식".to_string())));
+        row.choice.as_mut().unwrap().title = None;
+        assert_eq!(card_of(&row), Some(("question", "어느 쪽?".to_string())));
+        row.choice = None;
+        row.text = "API_TOKEN".into();
+        row.secret = Some(Box::new(serde_json::from_value(serde_json::json!({
+            "id": "s", "fields": [], "scope": "bot"
+        })).unwrap()));
+        assert_eq!(card_of(&row), Some(("secret", String::new())));
+    }
+
+    #[test]
     fn clearing_a_chat_takes_its_bookmarks() {
         paths::testing::with_home("bookmark-clear", || {
             fake_bot("bm-clear", "");
             let id = say("bm-clear", "지울 대화");
-            set_bookmark("bm-clear", &id, true).unwrap();
+            set_bookmark("bm-clear", &id, None, true).unwrap();
             reset_agent("bm-clear", false).unwrap();
             assert!(crate::bookmarks::all().unwrap().is_empty());
             remove_agent("bm-clear").unwrap();
@@ -28697,7 +28797,7 @@ mod bookmark_tests {
         paths::testing::with_home("bookmark-unread", || {
             fake_bot("bm-unread", "");
             let id = say("bm-unread", "남을 북마크");
-            set_bookmark("bm-unread", &id, true).unwrap();
+            set_bookmark("bm-unread", &id, None, true).unwrap();
             crate::transcript::end_turn("bm-unread");
             crate::transcript::park("bm-unread", Duration::ZERO).unwrap();
             let path = paths::transcript_path("bm-unread");

@@ -304,6 +304,9 @@ pub enum Request {
         agent: String,
         id: String,
         on: bool,
+        /// The part of the message; left out for its words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<BookmarkPart>,
     },
     /// The end of a chat, not all of it: rows from `start` (or the last
     /// `tail`), widened to hold `need` and the rows after `since_ts`.
@@ -1331,9 +1334,12 @@ pub struct AgentInfo {
     pub api_key: Option<String>,
     #[serde(default)]
     pub routines: Vec<Routine>,
-    /// The ids of the messages the user bookmarked in this chat.
+    /// The ids of the messages whose words the user bookmarked in this chat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<String>,
+    /// Pictures and cards bookmarked in this chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarked_parts: Vec<BookmarkRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
     /// One line for the work a teammate just handed this bot. About 40
@@ -2162,6 +2168,23 @@ pub struct PictureQuote {
     pub note: String,
 }
 
+/// A part of a message that is bookmarked on its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BookmarkPart {
+    /// One picture, by its path or address as the message writes it.
+    Image { path: String },
+    /// The question, secret or permission card the row holds.
+    Card,
+}
+
+/// A bookmarked part, on the bot list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookmarkRef {
+    pub id: String,
+    pub part: BookmarkPart,
+}
+
 /// One line of the bookmark list. Its words are read from the chat each time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookmarkItem {
@@ -2173,7 +2196,14 @@ pub struct BookmarkItem {
     /// When the message was sent, and when it was bookmarked.
     pub ts: u64,
     pub at: u64,
-    /// The start of its words; empty when it holds only attachments.
+    /// What of the message is bookmarked; left out for its words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<BookmarkPart>,
+    /// `question`, `secret` or `approval`, when the part is a card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// The start of its words, or a card's title; empty when there are only
+    /// attachments, for a picture, and for a secret card.
     pub preview: String,
     /// `image` or `file`, when it holds an attachment. A picture is named
     /// before a file.
