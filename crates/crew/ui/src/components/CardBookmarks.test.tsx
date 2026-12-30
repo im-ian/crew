@@ -48,13 +48,17 @@ const question = (state: "pending" | "answered" | "closed") =>
   }) as unknown as ChatMessage["choice"];
 const msg = (extra: Partial<ChatMessage>): ChatMessage => ({ id: "r1", role: "assistant", from: "a", ts: 3, text: "", ...extra });
 
+// The same array per message, as a thread with no new line has.
+const threads = new WeakMap<ChatMessage, ChatMessage[]>();
 function draw(message: ChatMessage, marks: Partial<AgentInfo> = {}, jump?: BookmarkPart, done?: () => void) {
   const bot = { id: "a", name: "개발자", cli: "claude", status: "idle", cmd: [], cwd: "", routines: [], ...marks } as unknown as AgentInfo;
+  const thread = threads.get(message) ?? [message];
+  threads.set(message, thread);
   act(() =>
     root.render(
       <>
         <ChatThread
-          messages={[message]}
+          messages={thread}
           agents={[bot]}
           selected="a"
           selectedKind="agent"
@@ -195,5 +199,38 @@ describe("a jump's flash", () => {
     act(() => vi.advanceTimersByTime(600));
     expect(done).toHaveBeenCalledOnce();
     vi.useRealTimers();
+  });
+
+  it("scrolls to the other part of the same message, also after the reader moved", () => {
+    const seen: string[] = [];
+    const was = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this.getAttribute("data-shot") ?? this.className);
+    };
+    const message = msg({ text: `${PIC}\n\n그리고\n\n${PIC2}` });
+    const to = (name: string) => ({ kind: "image", path: `https://example.com/${name}.png` }) as BookmarkPart;
+    const last = () => seen[seen.length - 1];
+    draw(message, {}, to("a"));
+    expect(last()).toContain("a.png");
+    draw(message, {}, to("b"));
+    expect(last()).toContain("b.png");
+
+    // The reader's own scroll ends the pull; drawing the same jump again stays put.
+    act(() => void host.querySelector("[data-msg-id]")!.dispatchEvent(new WheelEvent("wheel", { bubbles: true })));
+    const count = seen.length;
+    draw(message, {}, to("b"));
+    expect(seen).toHaveLength(count);
+    threads.set(message, [message, msg({ id: "r2", text: "새 줄" })]);
+    draw(message, {}, to("b"));
+    expect(seen).toHaveLength(count);
+    // A new jump is asked for, so it goes there.
+    draw(message, {}, to("a"));
+    expect(last()).toContain("a.png");
+    // Also back to the one the reader had scrolled away from.
+    act(() => void host.querySelector("[data-msg-id]")!.dispatchEvent(new WheelEvent("wheel", { bubbles: true })));
+    draw(message, {}, to("b"));
+    draw(message, {}, to("a"));
+    expect(last()).toContain("a.png");
+    Element.prototype.scrollIntoView = was;
   });
 });
