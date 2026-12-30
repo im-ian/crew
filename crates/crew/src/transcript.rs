@@ -1197,6 +1197,11 @@ pub fn last_rows(agent: &str, n: usize) -> Vec<ChatMessage> {
     })
 }
 
+/// The rows with these ids, or None when the chat could not be read.
+pub fn rows_by_id(agent: &str, ids: &std::collections::HashSet<&str>) -> Option<std::collections::HashMap<String, ChatMessage>> {
+    store::rows_by_id(agent, ids)
+}
+
 /// Picture quotes in this chat, oldest first, including rows the window has
 /// not loaded. A reply still being written is left out. A parked chat is read
 /// a row at a time.

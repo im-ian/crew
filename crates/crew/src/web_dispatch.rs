@@ -202,6 +202,15 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::get_messages(agent)?)
         }
+        "bookmarks" => {
+            ok(crate::desktop::bookmarks()?)
+        }
+        "set_bookmark" => {
+            let agent: String = arg(&args, "agent")?;
+            let id: String = arg(&args, "id")?;
+            let on: bool = arg(&args, "on")?;
+            ok(crate::desktop::set_bookmark(agent, id, on)?)
+        }
         "picture_quotes" => {
             let agent: String = arg(&args, "agent")?;
             ok(crate::desktop::picture_quotes(agent)?)
@@ -779,6 +788,8 @@ pub const NAMES: &[&str] = &[
     "get_snapshot",
     "get_messages",
     "picture_quotes",
+    "bookmarks",
+    "set_bookmark",
     "get_messages_page",
     "daemon_ping",
     "note_ui_error",

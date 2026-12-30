@@ -67,6 +67,52 @@ pub fn display_text(msg: &ChatMessage) -> String {
     }
 }
 
+/// Longest preview of a bookmarked message, in characters.
+const PREVIEW_MAX: usize = 120;
+
+/// A bookmarked message's line in the list: the start of its words, or when
+/// it holds only attachments, what they are.
+pub fn bookmark_preview(msg: &ChatMessage) -> (String, Option<&'static str>) {
+    let mut words = Vec::new();
+    let mut attachment = None;
+    for line in display_text(msg).lines().map(str::trim) {
+        match attachment_line(line) {
+            Some(kind) => attachment = attachment.or(Some(kind)),
+            None => words.extend(line.split_whitespace().map(str::to_string)),
+        }
+    }
+    let text = words.join(" ");
+    if text.is_empty() {
+        return (text, attachment);
+    }
+    let mut preview: String = text.chars().take(PREVIEW_MAX).collect();
+    if preview.len() < text.len() {
+        preview.push('…');
+    }
+    (preview, None)
+}
+
+/// A whole line that is one picture, clip or file, as the composer and a
+/// bot's reply write them.
+fn attachment_line(line: &str) -> Option<&'static str> {
+    if !line.ends_with(')') || line.matches("](").count() != 1 {
+        return None;
+    }
+    if line.starts_with("![") {
+        return Some("image");
+    }
+    let target = line.strip_prefix('[')?.split_once("](")?.1;
+    if target.ends_with("\"video\")") {
+        Some("video")
+    } else if target.ends_with("\"audio\")") {
+        Some("audio")
+    } else if target.starts_with('/') || target.starts_with("</") {
+        Some("file")
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyHead {
     pub id: String,
@@ -792,5 +838,28 @@ mod tests {
         assert_eq!(both[0].id, "one");
         assert_eq!(both[1].id, "two");
         assert!(both.iter().all(|q| q.note.contains("1: x=1")));
+    }
+}
+
+#[cfg(test)]
+mod bookmark_preview_tests {
+    use super::*;
+
+    fn preview(text: &str) -> (String, Option<&'static str>) {
+        let row: ChatMessage = serde_json::from_value(serde_json::json!({
+            "id": "1", "role": "user", "from": "user", "text": text, "ts": 1,
+        }))
+        .unwrap();
+        bookmark_preview(&row)
+    }
+
+    #[test]
+    fn words_come_first_and_attachments_alone_are_named() {
+        assert_eq!(preview("![a](/tmp/a.png)\n\n이 화면\n고쳐줘"), ("이 화면 고쳐줘".into(), None));
+        assert_eq!(preview("![a](/tmp/a.png)\n![b](/tmp/b.png)").1, Some("image"));
+        assert_eq!(preview("[clip](/tmp/a.mp4 \"video\")").1, Some("video"));
+        assert_eq!(preview("[log.txt](</tmp/my log.txt>)").1, Some("file"));
+        assert_eq!(preview("[문서](https://example.com)").0, "[문서](https://example.com)");
+        assert_eq!(preview(&"가".repeat(200)).0.chars().count(), PREVIEW_MAX + 1);
     }
 }

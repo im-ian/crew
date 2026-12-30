@@ -617,6 +617,23 @@ export function useCrew() {
   }
 
   /** `focus: false` leaves the keys where they are, as a click on a split half does. */
+  /** Shows a bookmark at once; a refusal takes it back and says why. */
+  function setBookmark(agent: string, id: string, on: boolean) {
+    const show = (to: boolean) =>
+      setAgents((prev) =>
+        prev.map((a) => {
+          if (a.id !== agent) return a;
+          const rest = (a.bookmarks ?? []).filter((x) => x !== id);
+          return { ...a, bookmarks: to ? [...rest, id] : rest };
+        }),
+      );
+    show(on);
+    api.setBookmark(agent, id, on).catch((err) => {
+      show(!on);
+      showToast(errMsg(err), "error");
+    });
+  }
+
   function selectAgent(id: string, highlight: string | null = null, focus = true) {
     // The chat may already be open, so the selection effect would not run.
     setPinnedGroup(null);
@@ -2582,6 +2599,7 @@ export function useCrew() {
     placeholder,
     composerFocus,
     selectAgent,
+    setBookmark,
     openInfo,
     openRoutines,
     closePane,

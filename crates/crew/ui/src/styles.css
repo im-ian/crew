@@ -3834,6 +3834,37 @@ button.sys-note:focus-visible {
 .copy-btn:focus-visible {
   opacity: 1;
 }
+/* A balloon's bookmark button is for a tapped balloon on a touch screen; a
+   mouse has the right click menu. */
+.msg-actions .bookmark-btn {
+  display: none;
+}
+/* A bookmarked message: a small mark on its balloon's inner top corner. */
+.bookmark-mark {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  z-index: 2;
+  width: 17px;
+  height: 17px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--chip);
+  color: var(--working);
+  pointer-events: none;
+}
+.bookmark-mark svg {
+  fill: currentColor;
+}
+.row.me .bookmark-mark {
+  right: auto;
+  left: -6px;
+}
+.bubble-row.is-swiping > .bookmark-mark {
+  opacity: 0;
+}
 /* While a balloon is swiped to answer it: the chip sits where the arrow comes
    out. `.thread` in the selector outweighs the hover rule above. */
 .thread .bubble-row.is-swiping > .msg-actions {
@@ -12969,6 +13000,9 @@ html.is-web.is-standalone[data-theme="light"]::after {
   }
   .bubble-row.show-actions > .msg-actions::before {
     content: none;
+  }
+  .show-actions > .msg-actions .bookmark-btn {
+    display: inline-flex;
   }
 }
 @media (prefers-reduced-motion: reduce) {

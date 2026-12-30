@@ -750,6 +750,28 @@ pub(crate) struct MessagesPage {
     cut: u64,
 }
 
+/// Every live chat's bookmarks, newest first.
+#[tauri::command(async)]
+pub(crate) fn bookmarks() -> Result<Vec<crate::protocol::BookmarkItem>, String> {
+    match client::rpc(Request::Bookmarks) {
+        Ok(Event::Bookmarks { items }) => Ok(items),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Bookmark a message, or take the bookmark off.
+#[tauri::command(async)]
+pub(crate) fn set_bookmark(agent: String, id: String, on: bool) -> Result<(), String> {
+    match client::rpc(Request::SetBookmark { agent, id, on }) {
+        Ok(Event::Ok) => Ok(()),
+        Ok(Event::Error { message }) => Err(message),
+        Ok(_) => Err("unexpected daemon response".into()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 /// Picture quotes in this chat, including rows the window has not loaded.
 /// The picture opens at once; these arrive after and the window paints them.
 #[tauri::command(async)]
@@ -2613,6 +2635,8 @@ pub fn run() -> anyhow::Result<()> {
             get_snapshot,
             get_messages,
             picture_quotes,
+            bookmarks,
+            set_bookmark,
             get_messages_page,
             daemon_ping,
             note_ui_error,

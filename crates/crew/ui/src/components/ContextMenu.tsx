@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { fitAxis, liftBy, MENU_MARGIN } from "../menuFit";
 
 export type MenuEntry =
@@ -23,6 +23,40 @@ type Props = {
   y: number;
   items: MenuEntry[];
 };
+
+/**
+ * Takes an open menu down on a press or a wheel outside `within`, Escape
+ * (with `escape`), and when the window loses focus or changes size.
+ */
+export function useMenuDismiss(open: boolean, within: string, close: () => void, escape = true) {
+  const latest = useRef(close);
+  latest.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const done = () => latest.current();
+    const outside = (e: Event) => {
+      if (!(e.target instanceof Element && e.target.closest(within))) done();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (!escape || e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      done();
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("wheel", outside, true);
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("blur", done);
+    window.addEventListener("resize", done);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("wheel", outside, true);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("blur", done);
+      window.removeEventListener("resize", done);
+    };
+  }, [open, within, escape]);
+}
 
 export function ContextMenu({ open, x, y, items }: Props) {
   const ref = useRef<HTMLDivElement>(null);
