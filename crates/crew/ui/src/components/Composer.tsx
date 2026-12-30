@@ -1149,7 +1149,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           />
         ) : null}
         {editing ? (
-          <div className="reply-bar">
+          <div className="reply-bar is-editing">
             <button
               type="button"
               className="reply-bar-main"

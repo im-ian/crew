@@ -893,6 +893,7 @@ pub const SPECIAL: &[&str] = &[
     "pick_folder",
     "relaunch_app",
     "reveal_path",
+    "scroll_phases",
     "set_dock_badge",
     "set_escape_layer",
     "set_locale",

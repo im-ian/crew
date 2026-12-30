@@ -1,4 +1,5 @@
 import { invoke } from "./transport";
+import { isWeb } from "./web";
 
 /** A bot to make as a group's lead: the fields of `addAgent`. */
 export type NewLeadInput = {
@@ -672,6 +673,8 @@ export const api = {
   /** Installed Nerd Fonts. Each entry is the `local()` names of one family. */
   listNerdFonts: () => invoke<string[][]>("list_nerd_fonts"),
   setEscapeLayer: (open: boolean) => invoke<void>("set_escape_layer", { open }),
+  /** Whether the app reports when fingers land on a trackpad and lift. A phone's page never gets it. */
+  scrollPhases: async () => !isWeb() && (await invoke<boolean>("scroll_phases")) === true,
   remoteProbe: (url: string) => invoke<RemoteServer>("remote_probe", { url }),
   /** The new local representative bot's id. */
   remoteJoin: (args: {

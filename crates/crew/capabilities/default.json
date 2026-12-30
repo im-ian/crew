@@ -149,6 +149,7 @@
     "allow-get-display-prefs",
     "allow-list-nerd-fonts",
     "allow-set-escape-layer",
+    "allow-scroll-phases",
     "allow-remote-probe",
     "allow-remote-join",
     "allow-remote-list",

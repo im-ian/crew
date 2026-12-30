@@ -1,4 +1,7 @@
 import { useSyncExternalStore } from "react";
+import { keepsSideways, replyRow, startPull, swipeBlocked, swipeIntent, type Pull, type SwipeRow } from "./swipeReply";
+
+export { REPLY_PX, SWIPE_MAX, swipeIntent, swipeOffset } from "./swipeReply";
 
 /**
  * A phone layout: one column, the rail a drawer, side panels and dialogs as
@@ -596,91 +599,33 @@ export function installLongPress(doc: Document = document): () => void {
   };
 }
 
-/** How far a balloon is pulled left before letting go starts a reply. */
-export const REPLY_PX = 60;
-/** The furthest a balloon goes, however far the finger does. */
-export const SWIPE_MAX = 96;
-
 /**
- * What a finger that moved `dx, dy` from where it landed is doing. A swipe
- * is clearly sideways and to the left; up, down or right is the page's
- * (scrolling, or the rail's edge swipe). Undecided until it has moved.
- */
-export function swipeIntent(dx: number, dy: number): "undecided" | "swipe" | "scroll" {
-  const ax = Math.abs(dx);
-  const ay = Math.abs(dy);
-  if (ax < 10 && ay < 10) return "undecided";
-  return dx < 0 && ax > ay * 1.5 ? "swipe" : "scroll";
-}
-
-/** Where the balloon sits: with the finger up to REPLY_PX, then dragging behind it. */
-export function swipeOffset(dx: number): number {
-  const d = Math.max(0, -dx);
-  const o = d <= REPLY_PX ? d : REPLY_PX + (d - REPLY_PX) * 0.35;
-  return -Math.min(o, SWIPE_MAX);
-}
-
-const REPLY_SVG =
-  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>';
-
-/** A balloon row that can be answered: it carries its own reply button. */
-function replyRow(el: EventTarget | null): { row: HTMLElement; bubble: HTMLElement; reply: HTMLElement } | null {
-  if (!(el instanceof Element)) return null;
-  const row = el.closest<HTMLElement>(".bubble-row");
-  if (!row) return null;
-  const reply = row.querySelector<HTMLElement>(":scope > .msg-actions .reply-btn");
-  const bubble = row.querySelector<HTMLElement>(":scope > .bubble, :scope > .dots-clip");
-  return reply && bubble ? { row, bubble, reply } : null;
-}
-
-/** A table or code block that scrolls sideways keeps the finger for itself. */
-function scrollsSideways(el: Element): boolean {
-  const box = el.closest<HTMLElement>(".md-table, pre");
-  return !!box && box.scrollWidth > box.clientWidth + 1;
-}
-
-/**
- * Swipe a balloon right to left to answer it, as in a messenger: it follows
- * the finger, a reply arrow shows behind it and grows once the pull is far
+ * Swipe a balloon sideways to answer it, as in a messenger: it follows the
+ * finger, a reply arrow shows where it left and grows once the pull is far
  * enough, and letting go there starts the reply (the row's own reply
- * button). Less, and it springs back. One listener for the whole page.
+ * button). Less, and it springs back. A swipe right that starts at the left
+ * edge is the rail's. One listener for the whole page.
  */
 export function installSwipeReply(doc: Document = document): () => void {
   let drag: {
-    row: HTMLElement;
-    bubble: HTMLElement;
-    reply: HTMLElement;
+    hit: SwipeRow;
     x: number;
     y: number;
     mode: "undecided" | "swipe" | "scroll";
-    armed: boolean;
-    icon: HTMLElement | null;
+    pull: Pull | null;
   } | null = null;
   const settle = (fire: boolean) => {
     const d = drag;
     drag = null;
-    if (!d || d.mode !== "swipe") return;
-    d.bubble.style.transition = "transform 0.32s cubic-bezier(0.2, 1.4, 0.4, 1)";
-    d.bubble.style.transform = "";
-    const icon = d.icon;
-    if (icon) {
-      icon.style.opacity = "0";
-      window.setTimeout(() => icon.remove(), 260);
-    }
-    window.setTimeout(() => {
-      d.bubble.style.transition = "";
-    }, 340);
-    if (fire && d.armed) d.reply.click();
+    d?.pull?.settle(fire);
   };
   const onStart = (e: TouchEvent) => {
-    drag = null;
+    settle(false);
     if (e.touches.length !== 1) return;
     const hit = replyRow(e.target);
-    if (!hit || !(e.target instanceof Element) || scrollsSideways(e.target)) return;
-    // Text being selected keeps the finger for the selection.
-    if (doc.getSelection()?.toString()) return;
+    if (!hit || !(e.target instanceof Element) || keepsSideways(e.target) || swipeBlocked(doc)) return;
     const t = e.touches[0];
-    drag = { ...hit, x: t.clientX, y: t.clientY, mode: "undecided", armed: false, icon: null };
+    drag = { hit, x: t.clientX, y: t.clientY, mode: "undecided", pull: null };
   };
   const onMove = (e: TouchEvent) => {
     const d = drag;
@@ -690,24 +635,12 @@ export function installSwipeReply(doc: Document = document): () => void {
     const dy = t.clientY - d.y;
     if (d.mode === "undecided") {
       d.mode = swipeIntent(dx, dy);
+      if (d.mode === "swipe" && dx > 0 && d.x <= EDGE_PX) d.mode = "scroll";
       if (d.mode !== "swipe") return;
-      d.bubble.style.transition = "none";
-      const icon = doc.createElement("span");
-      icon.className = "swipe-reply";
-      icon.innerHTML = REPLY_SVG;
-      d.row.appendChild(icon);
-      d.icon = icon;
+      d.pull = startPull(d.hit);
     }
     if (e.cancelable) e.preventDefault();
-    const off = swipeOffset(dx);
-    d.bubble.style.transform = `translateX(${off}px)`;
-    if (d.icon) d.icon.style.opacity = String(Math.min(1, -off / REPLY_PX));
-    const armed = -dx >= REPLY_PX;
-    if (armed !== d.armed) {
-      d.armed = armed;
-      d.icon?.classList.toggle("is-armed", armed);
-      if (armed) navigator.vibrate?.(8);
-    }
+    d.pull?.move(dx);
   };
   const onEnd = () => settle(true);
   const onCancel = () => settle(false);
