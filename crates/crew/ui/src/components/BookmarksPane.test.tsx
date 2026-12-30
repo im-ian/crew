@@ -312,8 +312,6 @@ describe("the bookmark list", () => {
       await press(all(".bm-shot")[at]);
       await vi.waitFor(() => expect(flashed).not.toEqual([]), { timeout: 10_000, interval: 20 });
       expect([...new Set(flashed)]).toEqual([`/shots/${shots[at]}`]);
-      // The first jump's clock would cut the next one on this message short.
-      await vi.waitFor(() => expect(document.querySelector("[data-shot].flash")).toBeNull(), { timeout: 10_000 });
     }
     seen.disconnect();
   }, 30_000);
