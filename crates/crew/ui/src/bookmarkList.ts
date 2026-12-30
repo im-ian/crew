@@ -33,6 +33,27 @@ export function shownBookmarks(
 }
 
 /**
+ * The list's lines: the pictures of one message share a line, where the first of
+ * them stands. Everything else is a line of its own.
+ */
+export function bookmarkLines(items: readonly BookmarkItem[]): BookmarkItem[][] {
+  const albums = new Map<string, BookmarkItem[]>();
+  const lines: BookmarkItem[][] = [];
+  for (const item of items) {
+    const key = item.part?.kind === "image" ? JSON.stringify([item.agent, item.id]) : null;
+    const album = key ? albums.get(key) : undefined;
+    if (album) {
+      album.push(item);
+      continue;
+    }
+    const line = [item];
+    if (key) albums.set(key, line);
+    lines.push(line);
+  }
+  return lines;
+}
+
+/**
  * A preview without its markdown marks. The daemon folds it to one line and
  * may cut it, so heading marks sit mid-line and a mark can lose its pair.
  */

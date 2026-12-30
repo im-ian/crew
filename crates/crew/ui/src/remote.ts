@@ -6,6 +6,7 @@ import {
   UNGROUPED_ID,
   type RailLayout,
 } from "./groups";
+import { duplicateOrdinals } from "./rail";
 import type { AgentInfo, Kind, RemoteInfo } from "./types";
 
 /** The port crew-router listens on unless its owner picked another. */
@@ -313,6 +314,21 @@ export function moveRemoteBot(
 /** Bots on this PC that sit in a router's section instead of the local list. */
 export function placedReps(sections: RemoteSection[]): Set<string> {
   return new Set(sections.flatMap((s) => s.bots.filter((b) => !b.remote).map((b) => b.id)));
+}
+
+/**
+ * The number after each bot's name in the sidebar. This PC's list and each
+ * router's section count on their own, a representative where it sits.
+ */
+export function railOrdinals(
+  agents: AgentInfo[],
+  sections: RemoteSection[],
+): Map<string, number> {
+  const placed = placedReps(sections);
+  const local = localAgents(agents).filter((a) => !placed.has(a.id));
+  return new Map(
+    [local, ...sections.map((s) => s.bots)].flatMap((bots) => [...duplicateOrdinals(bots)]),
+  );
 }
 
 /**
