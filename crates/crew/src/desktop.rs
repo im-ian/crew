@@ -208,43 +208,11 @@ pub(crate) fn hand_off_choice(
     }
 }
 
-fn login_ok(req: Request) -> Result<(), String> {
-    match client::rpc(req) {
-        Ok(Event::Ok) => Ok(()),
-        Ok(Event::Error { message }) => Err(message),
-        Ok(_) => Err("unexpected daemon response".into()),
-        Err(err) => Err(err.to_string()),
-    }
-}
-
+/// The user signed the bot's CLI in. Whether it still says signed out.
 #[tauri::command(async)]
-pub(crate) fn login_start(agent: String) -> Result<(), String> {
-    login_ok(Request::LoginStart { agent })
-}
-
-#[tauri::command(async)]
-pub(crate) fn login_input(agent: String, data: String) -> Result<(), String> {
-    login_ok(Request::LoginInput { agent, data })
-}
-
-#[tauri::command(async)]
-pub(crate) fn login_cancel(agent: String) -> Result<(), String> {
-    login_ok(Request::LoginCancel { agent })
-}
-
-/// A login's screen and state. It is drawn, never stored.
-#[derive(serde::Serialize)]
-pub(crate) struct LoginScreen {
-    cli: String,
-    text: String,
-    state: String,
-    step: String,
-}
-
-#[tauri::command(async)]
-pub(crate) fn login_screen(agent: String) -> Result<LoginScreen, String> {
-    match client::rpc(Request::LoginScreen { agent }) {
-        Ok(Event::LoginScreen { cli, text, state, step }) => Ok(LoginScreen { cli, text, state, step }),
+pub(crate) fn login_retry(agent: String) -> Result<bool, String> {
+    match client::rpc(Request::LoginRetry { agent }) {
+        Ok(Event::LoginRetried { signed_out }) => Ok(signed_out),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),
         Err(err) => Err(err.to_string()),
@@ -2629,10 +2597,7 @@ pub fn run() -> anyhow::Result<()> {
             answer_choice,
             undo_answer,
             send_held_now,
-            login_start,
-            login_input,
-            login_cancel,
-            login_screen,
+            login_retry,
             snooze_choice,
             hand_off_choice,
             secret_answer,

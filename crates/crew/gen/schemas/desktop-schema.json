@@ -573,28 +573,10 @@
           "markdownDescription": "Enables the locate_file command without any pre-configured scope."
         },
         {
-          "description": "Enables the login_cancel command without any pre-configured scope.",
+          "description": "Enables the login_retry command without any pre-configured scope.",
           "type": "string",
-          "const": "allow-login-cancel",
-          "markdownDescription": "Enables the login_cancel command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the login_input command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-login-input",
-          "markdownDescription": "Enables the login_input command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the login_screen command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-login-screen",
-          "markdownDescription": "Enables the login_screen command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the login_start command without any pre-configured scope.",
-          "type": "string",
-          "const": "allow-login-start",
-          "markdownDescription": "Enables the login_start command without any pre-configured scope."
+          "const": "allow-login-retry",
+          "markdownDescription": "Enables the login_retry command without any pre-configured scope."
         },
         {
           "description": "Enables the lookup_skill command without any pre-configured scope.",
@@ -1557,28 +1539,10 @@
           "markdownDescription": "Denies the locate_file command without any pre-configured scope."
         },
         {
-          "description": "Denies the login_cancel command without any pre-configured scope.",
+          "description": "Denies the login_retry command without any pre-configured scope.",
           "type": "string",
-          "const": "deny-login-cancel",
-          "markdownDescription": "Denies the login_cancel command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the login_input command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-login-input",
-          "markdownDescription": "Denies the login_input command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the login_screen command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-login-screen",
-          "markdownDescription": "Denies the login_screen command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the login_start command without any pre-configured scope.",
-          "type": "string",
-          "const": "deny-login-start",
-          "markdownDescription": "Denies the login_start command without any pre-configured scope."
+          "const": "deny-login-retry",
+          "markdownDescription": "Denies the login_retry command without any pre-configured scope."
         },
         {
           "description": "Denies the lookup_skill command without any pre-configured scope.",

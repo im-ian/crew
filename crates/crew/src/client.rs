@@ -41,6 +41,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         Request::Ask { .. } | Request::SecretRequest { .. } => Some(ASK_WAIT),
         // A push or a slow API: the helper's own limit, and a little more.
         Request::SecretRun { .. } => Some(crate::secret_tools::RUN_LIMIT + Duration::from_secs(30)),
+        // The CLI is asked first, and a little more for the answer.
+        Request::LoginRetry { .. } => Some(crate::login::BUTTON_CHECK_LIMIT + Duration::from_secs(10)),
         Request::Subscribe => None,
         // A sweep walks for as long as the files take. The window reads every
         // event on the socket; `rpc` keeps only `SweepFound` or `SweepDone`.
@@ -76,10 +78,6 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::Input { .. }
         | Request::Resize { .. }
         | Request::Snapshot { .. }
-        | Request::LoginStart { .. }
-        | Request::LoginInput { .. }
-        | Request::LoginCancel { .. }
-        | Request::LoginScreen { .. }
         | Request::Messages { .. }
         | Request::PictureQuotes { .. }
         | Request::Forwards { .. }
@@ -321,10 +319,7 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::Forwards { .. } => matches!(ev, Event::Forwards { .. }),
         Request::Bookmarks => matches!(ev, Event::Bookmarks { .. }),
         Request::SetBookmark { .. } => matches!(ev, Event::Ok),
-        Request::LoginScreen { .. } => matches!(ev, Event::LoginScreen { .. }),
-        Request::LoginStart { .. } | Request::LoginInput { .. } | Request::LoginCancel { .. } => {
-            matches!(ev, Event::Ok)
-        }
+        Request::LoginRetry { .. } => matches!(ev, Event::LoginRetried { .. }),
         Request::MessagesPage { .. } => matches!(ev, Event::MessagesPage { .. }),
         Request::ArchiveItems { .. } => matches!(ev, Event::ArchiveItems { .. }),
         Request::CloneAgent { .. } => {

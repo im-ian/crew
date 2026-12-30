@@ -138,15 +138,6 @@ export function oneAtATime() {
   };
 }
 
-/** A login Crew runs for a bot's CLI: its screen now, and how it stands. */
-export type LoginScreen = {
-  cli: string;
-  text: string;
-  state: "none" | "running" | "done" | "failed" | "cancelled";
-  /** Where a running login is: `checking`, `starting`, `open`, `finishing`. An older daemon leaves it out. */
-  step?: string;
-};
-
 /** One thumbs up or down the user left on a bot's reply (feedback.rs). */
 export type FeedbackMark = {
   id: string;
@@ -196,10 +187,8 @@ export const api = {
     invoke<void>("snooze_choice", { agent, messageId, until, when }),
   handOffChoice: (agent: string, messageId: string, to: string, note: string) =>
     invoke<void>("hand_off_choice", { agent, messageId, to, note }),
-  loginStart: (agent: string) => invoke<void>("login_start", { agent }),
-  loginInput: (agent: string, data: string) => invoke<void>("login_input", { agent, data }),
-  loginCancel: (agent: string) => invoke<void>("login_cancel", { agent }),
-  loginScreen: (agent: string) => invoke<LoginScreen>("login_screen", { agent }),
+  /** The user signed the bot's CLI in: look, and send what waited. True when it is still signed out. */
+  loginRetry: (agent: string) => invoke<boolean>("login_retry", { agent }),
   sendHeldNow: (agent: string, messageId: string) =>
     invoke<void>("send_held_now", { agent, messageId }),
   undoAnswer: (agent: string, messageId: string) =>
