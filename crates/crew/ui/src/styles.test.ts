@@ -18,6 +18,13 @@ describe("styles.css", () => {
     expect(html).toMatch(/\stext-size-adjust:\s*100%;/);
   });
 
+  it("keeps what sits on a bookmark fill visible where the fill is white", () => {
+    expect(source.match(/--bookmark:[^;]*;/g)).toEqual(["--bookmark: var(--ink);"]);
+    const filled = [...source.matchAll(/\{[^{}]*background: var\(--bookmark\);[^{}]*\}/g)];
+    expect(filled.length).toBe(2);
+    for (const [rule] of filled) expect(rule).toContain("color: var(--bg);");
+  });
+
   it("keeps a confirm above a sheet and a window, with one scrim", () => {
     const root = source.slice(source.indexOf(":root {"), source.indexOf("}", source.indexOf(":root {")));
     expect(root).toMatch(/--z-window:\s*25/);
