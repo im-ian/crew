@@ -104,9 +104,17 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
         ),
       );
     }
-    // The thumbs sit on one balloon of a reply; any of its balloons offers them.
-    const thumbs = row.closest("[data-msg-id]")?.querySelectorAll<HTMLElement>(".msg-actions .rate-btn");
-    if (thumbs?.length === 2) {
+    // A reply's thumbs sit on its last balloon of words and on its pictures.
+    // The row's own, else those of the words, else those of a picture.
+    const message = row.closest("[data-msg-id]");
+    const thumbs = [
+      row,
+      message?.querySelector(".bubble-row:not(.media-row) > .msg-actions .rate-btn")?.closest(".bubble-row"),
+      message?.querySelector(".media-row > .msg-actions .rate-btn")?.closest(".bubble-row"),
+    ]
+      .map((at) => at?.querySelectorAll<HTMLElement>(":scope > .msg-actions .rate-btn"))
+      .find((found) => found?.length === 2);
+    if (thumbs) {
       items.push({ type: "sep" });
       thumbs.forEach((thumb, i) =>
         items.push(

@@ -14,6 +14,11 @@ export type ReplyTarget = {
    * stays as selected (marks and line breaks included) up to `PARTIAL`.
    */
   partial?: boolean;
+  /**
+   * One pick of several pictures: all of them, `text` being the first. Each
+   * goes out as a picture quote of its own.
+   */
+  refs?: string[];
 };
 
 export type ReplyHead = {
@@ -24,6 +29,8 @@ export type ReplyHead = {
   regions?: RegionNote;
   /** The snippet is the dragged words, not a plain summary of the message. */
   partial?: boolean;
+  /** Picture quotes drawn as one: all of them, `snippet` being the first. */
+  refs?: string[];
 };
 
 const SNIPPET = 80;
@@ -210,20 +217,47 @@ function pictureReply(ref: string, regions = ""): ReplyQuoted {
   return { id: "", from: PICTURE_FROM, snippet: ref, regions };
 }
 
-/** What a quote in the composer sends. */
-function quoted(reply: ReplyTarget): ReplyQuoted {
+/** The quote of one or more pictures picked in the chat. */
+export function pictureTarget(refs: readonly string[]): ReplyTarget {
   return {
+    id: pictureId(refs[0]),
+    from: PICTURE_FROM,
+    who: "",
+    text: refs[0],
+    ...(refs.length > 1 ? { refs: [...refs] } : null),
+  };
+}
+
+/** Picture quotes that follow one another are one quote on screen. One with boxes stays alone. */
+export function groupPictureReplies(replies: readonly ReplyHead[]): ReplyHead[] {
+  const out: ReplyHead[] = [];
+  let open = false;
+  for (const reply of replies) {
+    const plain = reply.from === PICTURE_FROM && !reply.regions;
+    const last = out[out.length - 1];
+    if (plain && open) out[out.length - 1] = { ...last, refs: [...(last.refs ?? [last.snippet]), reply.snippet] };
+    else out.push(reply);
+    open = plain;
+  }
+  return out;
+}
+
+/** What a quote in the composer sends. */
+function quoted(reply: ReplyTarget): ReplyQuoted[] {
+  return (reply.refs ?? [reply.text]).map((snippet) => ({
     id: reply.id,
     from: reply.from,
-    snippet: reply.text,
+    snippet,
     partial: reply.partial,
     regions: reply.regions?.raw,
-  };
+  }));
 }
 
 /** Whether two picks quote the same thing: a whole message, the same words of it, or a picture. */
 export function sameReply(a: ReplyTarget, b: ReplyTarget): boolean {
-  if (a.from === PICTURE_FROM || b.from === PICTURE_FROM) return a.from === b.from && a.text === b.text;
+  if (a.from === PICTURE_FROM || b.from === PICTURE_FROM) {
+    return a.from === b.from && (a.refs ?? [a.text]).join("\n") === (b.refs ?? [b.text]).join("\n");
+  }
   return a.id === b.id && !!a.partial === !!b.partial && (!a.partial || a.text === b.text);
 }
 
@@ -243,15 +277,18 @@ export function withReply(
   regions = "",
   marked: ReplyTarget[] = [],
 ): string {
-  const quotes = replies.map(quoted);
+  // A picture picked alone and again in a group goes out once.
+  const quotes = replies
+    .flatMap(quoted)
+    .filter((q, i, all) => q.from !== PICTURE_FROM || all.findIndex((o) => o.from === q.from && o.snippet === q.snippet) === i);
   if (looking && !editing && !raw.startsWith("/")) {
     const picture = pictureReply(looking.ref, regions);
     const at = quotes.findIndex((q) => q.from === PICTURE_FROM && q.snippet === looking.ref);
     if (at >= 0) {
       if (regions) quotes[at] = picture;
-    } else if (quotes.length < MAX_REPLIES) quotes.push(picture);
+    } else if (replies.length < MAX_REPLIES) quotes.push(picture);
   }
-  return wrapReplies(raw, [...quotes, ...marked.map(quoted)]);
+  return wrapReplies(raw, [...quotes, ...marked.flatMap(quoted)]);
 }
 
 /**

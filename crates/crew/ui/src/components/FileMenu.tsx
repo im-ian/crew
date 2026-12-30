@@ -10,12 +10,22 @@ import { fileSrc } from "../transport";
 import { isCrewUpload } from "../uploadGone";
 import { isLongPress } from "../mobile";
 import { isWeb, openInTab } from "../web";
-import { ContextMenu, useMenuDismiss } from "./ContextMenu";
+import { ContextMenu, useMenuDismiss, type MenuEntry } from "./ContextMenu";
+import { pictureRows } from "../pictureRows";
 import { copyText } from "./CopyButton";
 import { fileMedia, splitFilePath } from "./FileView";
 import { Modal } from "./Modal";
 
-type Menu = { x: number; y: number; target: FileTarget; state: FileState; inComposer: boolean; name: string | null };
+type Menu = {
+  x: number;
+  y: number;
+  target: FileTarget;
+  state: FileState;
+  inComposer: boolean;
+  name: string | null;
+  /** The chat's picture group the press was in, and the picture as the chat names it. */
+  picture: { row: Element; path: string | null } | null;
+};
 
 /** The written name, only for a phone's long press of a chat file chip. */
 function pressedName(e: MouseEvent): string | null {
@@ -66,6 +76,9 @@ export function FileMenu({
       // A file already waiting in the chat box is not attached again.
       const inComposer = e.target instanceof Element && !!e.target.closest(".composer, .choice-card");
       const name = pressedName(e);
+      const row = e.target instanceof Element ? e.target.closest(".media-row") : null;
+      const image = e.target instanceof Element && !!e.target.closest("img");
+      const picture = row ? { row, path: image ? target.path : null } : null;
       const written = expandHome(target.path);
       void api
         .resolveFile(written, target)
@@ -75,7 +88,7 @@ export function FileMenu({
           if (seq !== asked.current) return;
           // Another device may have locked it since.
           if (isCrewUpload(found.path)) void loadLocks();
-          setMenu({ x, y, inComposer, name, target: { ...target, path: found.path }, state: found.state });
+          setMenu({ x, y, inComposer, name, picture, target: { ...target, path: found.path }, state: found.state });
         });
     }
     document.addEventListener("contextmenu", onMenu, true);
@@ -165,6 +178,28 @@ export function FileMenu({
         trash: run(() => setTrashing(path)),
       },
     });
+    if (menu.picture) items = [...pictureItems(menu.picture, run), ...items];
+  }
+
+  /** What a picture in the chat offers above its file's rows: a reply, and its message's thumbs. */
+  function pictureItems(
+    { row, path }: NonNullable<Menu["picture"]>,
+    run: (act: () => void) => () => void,
+  ): MenuEntry[] {
+    const top: MenuEntry[] = [];
+    const reply = path ? pictureRows.get(row) : undefined;
+    if (reply) top.push({ type: "action", label: t("thread.reply"), onClick: run(() => reply(path!)) }, { type: "sep" });
+    const thumbs = row.querySelectorAll<HTMLElement>(":scope > .msg-actions .rate-btn");
+    thumbs.forEach((thumb) =>
+      top.push({
+        type: "action",
+        label: thumb.getAttribute("aria-label") ?? "",
+        checked: thumb.getAttribute("aria-pressed") === "true",
+        onClick: run(() => thumb.click()),
+      }),
+    );
+    if (thumbs.length) top.push({ type: "sep" });
+    return top;
   }
 
   function trash() {

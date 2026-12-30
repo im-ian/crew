@@ -1031,7 +1031,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
       const mark = previewMark();
       if (mark && mark.regions.length) {
         // Boxes on a picture there is no room to quote: keep the draft.
-        const picked = replies.some((q) => q.from === PICTURE_FROM && q.text === looking.ref);
+        const picked = replies.some((q) => q.from === PICTURE_FROM && (q.refs ?? [q.text]).includes(looking.ref));
         if (!picked && replies.length >= MAX_REPLIES) {
           setQuoteFull(true);
           return;
@@ -1220,7 +1220,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 // written here reads the same once it is sent.
                 <div className="reply-draft" data-chip key={quoteKey(quote)}>
                   {picture ? (
-                    <PictureQuote quote={picture} />
+                    <PictureQuote quote={picture} refs={quote.refs} />
                   ) : (
                     <ReplyQuote
                       agent={from ? agents.find((a) => a.id === from) ?? null : null}
@@ -1690,7 +1690,7 @@ function markedQuotes(attaches: Attach[]): ReplyTarget[] {
 
 /** Tells one quote of a draft from another. */
 function quoteKey(quote: ReplyTarget): string {
-  return `${quote.id}:${quote.partial ? "part" : ""}:${quote.text}`;
+  return `${quote.id}:${quote.partial ? "part" : ""}:${quote.refs?.join("\n") ?? quote.text}`;
 }
 
 /** The name without the extension the tile beside it shows in full. */

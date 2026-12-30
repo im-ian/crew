@@ -668,7 +668,8 @@ export function installTapActions(doc: Document = document): () => void {
     const target = e.target instanceof Element ? e.target : null;
     const shown = doc.querySelector(".bubble-row.show-actions");
     if (target?.closest(".msg-actions")) return;
-    const row = target?.closest<HTMLElement>(".bubble-row");
+    // A picture opens its preview, and nothing else.
+    const row = target?.closest(".msg-media img, .msg-media video") ? null : target?.closest<HTMLElement>(".bubble-row");
     const actions = row?.querySelector(":scope > .msg-actions");
     if (!row || !actions || target?.closest("a, button, input, textarea, summary, [contenteditable='true']") || doc.getSelection()?.toString()) {
       shown?.classList.remove("show-actions");

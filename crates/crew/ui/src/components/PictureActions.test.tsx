@@ -1,0 +1,201 @@
+/**
+ * @vitest-environment happy-dom
+ */
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotFeedback } from "../api";
+import { resetFeedbackStore } from "../feedbackStore";
+import { translate } from "../i18n";
+import { installTapActions } from "../mobile";
+import { groupPictureReplies, pictureTarget, splitReplies, withReply, type ReplyTarget } from "../reply";
+import { keepsSideways, replyRow } from "../swipeReply";
+import type { AgentInfo, ChatMessage } from "../types";
+import { BubbleMenu } from "./BubbleMenu";
+import { ChatThread } from "./ChatThread";
+import { FileMenu } from "./FileMenu";
+import { ReplyQuotes } from "./ReplyQuotes";
+
+const { store } = vi.hoisted(() => ({ store: new Map<string, BotFeedback>() }));
+
+vi.mock("../api", async (original) => {
+  const real = await original<typeof import("../api")>();
+  return {
+    ...real,
+    api: {
+      ...real.api,
+      feedbackGet: async (agent: string) => store.get(agent) ?? { marks: [] },
+      feedbackRate: async (agent: string, id: string, up: boolean | null, reason: string, quote: string) => {
+        const marks = (store.get(agent)?.marks ?? []).filter((m) => m.id !== id);
+        if (up !== null) marks.push({ id, up, reason, quote, ts: 1 });
+        store.set(agent, { marks });
+        return { marks };
+      },
+      resolveFile: async (path: string) => ({ path, state: "exists" as const }),
+      pathKinds: async (paths: string[]) => paths.map(() => "file" as const),
+    },
+  };
+});
+
+vi.mock("../transport", async (original) => ({
+  ...(await original<typeof import("../transport")>()),
+  fileSrc: (path: string) => "file://" + path,
+}));
+
+vi.mock("../LocaleContext", () => {
+  const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
+    translate("ko", key, vars);
+  return { useLocale: () => ({ locale: "ko", t }), useT: () => t };
+});
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as never;
+
+const bot = { id: "a", name: "개발자", cli: "claude", status: "idle", cmd: [], cwd: "", routines: [] } as unknown as AgentInfo;
+const said = (text: string): ChatMessage => ({ id: "r1", role: "assistant", from: "a", ts: 3, text });
+const mine = (text: string): ChatMessage => ({ id: "u1", role: "user", from: "user", ts: 3, text });
+const PICS = "![a](/tmp/a.png)\n![b](/tmp/b.png)";
+
+let root: Root;
+let host: HTMLDivElement;
+const onReply = vi.fn<(target: ReplyTarget) => void>();
+
+async function draw(message: ChatMessage) {
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <>
+        <ChatThread
+          messages={[message]}
+          agents={[bot]}
+          selected="a"
+          selectedKind="agent"
+          currentAgent={bot}
+          stick
+          onStick={() => {}}
+          onSelectAgent={() => {}}
+          onReply={onReply}
+        />
+        <FileMenu openFile={() => {}} attach={() => null} notify={() => {}} />
+        <BubbleMenu />
+      </>,
+    ),
+  );
+}
+
+const $ = (at: string) => document.querySelector<HTMLElement>(at)!;
+const all = (at: string) => [...document.querySelectorAll<HTMLElement>(at)];
+const click = (el: Element) => act(async () => (el as HTMLElement).click());
+const rightClick = (el: Element) =>
+  act(async () => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })));
+const rows = (menu: string) => all(`${menu} .ctx button`).map((b) => b.textContent);
+const marks = () => all(".rate-mark").map((m) => (m.closest(".media-row") ? "pictures" : "words"));
+
+beforeEach(() => {
+  store.clear();
+  onReply.mockClear();
+  act(() => resetFeedbackStore());
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  document.body.innerHTML = "";
+});
+
+describe("a message's pictures", () => {
+  it("have their time, a reply to all of them and the reply's thumbs", async () => {
+    await draw(said(`설명\n\n${PICS}`));
+    const actions = $(".media-row > .msg-actions");
+    expect(actions.querySelector(".msg-time")).not.toBeNull();
+    expect(actions.querySelectorAll(".rate-btn")).toHaveLength(2);
+    expect(actions.querySelectorAll(".copy-btn:not(.reply-btn):not(.rate-btn)")).toHaveLength(0);
+    await click(actions.querySelector(".reply-btn")!);
+    expect(onReply.mock.lastCall![0].refs).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+  });
+
+  it("of the user's have a reply and no thumbs", async () => {
+    await draw(mine(PICS));
+    expect(all(".media-row .rate-btn")).toHaveLength(0);
+    await click($(".media-row .reply-btn"));
+    expect(onReply.mock.lastCall![0].refs).toEqual(["/tmp/a.png", "/tmp/b.png"]);
+  });
+
+  it("offer a right-clicked picture alone above its file's rows", async () => {
+    await draw(said(PICS));
+    await rightClick(all(".media-row img")[1]);
+    expect(rows(".file-menu").slice(0, 3)).toEqual(["답장", "좋아요", "아쉬워요"]);
+    await click(all(".file-menu .ctx button")[0]);
+    expect(onReply.mock.lastCall![0]).toMatchObject({ from: "picture", text: "/tmp/b.png" });
+    expect(onReply.mock.lastCall![0].refs).toBeUndefined();
+  });
+
+  it("show the mark beside the thumb that was pressed, once", async () => {
+    await draw(said(`설명\n\n${PICS}`));
+    await click($(".media-row .rate-btn"));
+    expect(marks()).toEqual(["pictures"]);
+    // The words' own thumb shows the same state.
+    const word = $(".bubble-stack .rate-btn");
+    expect(word.getAttribute("aria-pressed")).toBe("true");
+    // Pressing it takes the mark back, and pressing again puts it on the words.
+    await click(word);
+    await click($(".bubble-stack .rate-btn"));
+    expect(marks()).toEqual(["words"]);
+  });
+
+  it("take the mark on a reply of pictures only", async () => {
+    await draw(said(PICS));
+    await click(all(".media-row .rate-btn")[1]);
+    expect(marks()).toEqual(["pictures"]);
+    expect(all(".rate-pop")).toHaveLength(1);
+  });
+
+  it("leave the words' right click its thumbs", async () => {
+    await draw(said(`설명\n\n${PICS}`));
+    await rightClick($(".bubble-stack .bubble"));
+    expect(rows(".bubble-menu")).toContain("좋아요");
+  });
+
+  it("are swiped as one, a gallery included", async () => {
+    await draw(said(PICS));
+    const img = $(".media-row .md-gallery img");
+    expect(keepsSideways(img)).toBe(false);
+    const hit = replyRow(img)!;
+    expect(hit.bubble.className).toBe("msg-media");
+    // No bookmark for pictures yet: the row does not go left.
+    expect(hit.bookmark).toBeNull();
+  });
+
+  it("do not show their buttons for a tap that opens the preview", async () => {
+    await draw(said(PICS));
+    const off = installTapActions();
+    await click($(".media-row img"));
+    expect($(".media-row").classList.contains("show-actions")).toBe(false);
+    off();
+  });
+});
+
+describe("a reply to several pictures", () => {
+  const group = pictureTarget(["/1.png", "/2.png", "/3.png", "/4.png", "/5.png", "/6.png"]);
+
+  it("sends the bot every path, as picture quotes", () => {
+    const sent = withReply("봐 줘", [group], null, false);
+    expect(splitReplies(sent).replies.map((r) => r.snippet)).toEqual(group.refs);
+    expect(splitReplies(sent).body).toBe("봐 줘");
+  });
+
+  it("does not quote the picture under the preview twice", () => {
+    const sent = withReply("봐 줘", [group], { ref: "/2.png" }, false);
+    expect(splitReplies(sent).replies).toHaveLength(6);
+  });
+
+  it("is one quote on the sent balloon", async () => {
+    const { replies } = splitReplies(withReply("봐 줘", [group], null, false));
+    expect(groupPictureReplies(replies)).toHaveLength(1);
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => root.render(<ReplyQuotes replies={replies} agents={[]} whoOf={() => ""} />));
+    expect(all(".reply-quote")).toHaveLength(1);
+    expect($(".reply-quote").textContent).toBe("사진 6장");
+  });
+});

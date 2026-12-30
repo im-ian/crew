@@ -23,7 +23,8 @@ import { useSwipeThread } from "../wheelSwipe";
 import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import type { ReplyTarget } from "../reply";
-import { replyBody, splitReplies } from "../reply";
+import { groupPictureReplies, pictureTarget, replyBody, splitReplies } from "../reply";
+import { pictureRows } from "../pictureRows";
 import { regionCopy, sentRegions } from "../regionNotes";
 import { markSkills, plainSkills } from "../skillLine";
 import type {
@@ -38,7 +39,7 @@ import type {
 import { resolveFace } from "../avatar";
 import { botTint } from "../botTint";
 import { bubbleRuns, isMediaBlock, splitBubbles } from "../bubbles";
-import { chatAlbum, mediaKey, partKey, PictureAlbumProvider, proseKey } from "../pictureAlbum";
+import { chatAlbum, mediaKey, partKey, PictureAlbumProvider, pictureRefs, proseKey } from "../pictureAlbum";
 import { messageDefinitions } from "../markdown";
 import { displayWho, noteRef, subagentFace } from "../peek";
 import {
@@ -2080,12 +2081,16 @@ function IncomingView({
   // While its CLI folds the conversation, the wait dots say so.
   const compacting = caret && !!agent?.compacting;
   const parts = raw.filter((part) => !isMediaBlock(part));
+  const runs = bubbleRuns(raw);
+  // Which picture group's thumb was pressed; null is the words'.
+  const [rateSpot, setRateSpot] = useState<number | null>(null);
   // The quote opens the first balloon, so it reads as part of this answer.
   // When a picture opens the reply, the quote stands above it.
   const quoteInside = !!replies.length && parts.length > 0 && !isMediaBlock(raw[0]) && !pendingAsk;
   // 👍 👎 go on a finished bot reply, on its last balloon with words.
   let rateAt = -1;
-  if (m.role === "assistant" && agent && !caret && !queued && !m.choice) {
+  const rateable = m.role === "assistant" && !!agent && !caret && !queued && !m.choice;
+  if (rateable) {
     for (let i = parts.length - 1; i >= 0; i--) {
       if (parts[i].trim()) {
         rateAt = i;
@@ -2093,6 +2098,12 @@ function IncomingView({
       }
     }
   }
+  // The mark and its question show once: beside the thumb pressed, else on
+  // the words, else on the last pictures.
+  const markRun = !rateable
+    ? undefined
+    : (runs.find((run) => run.media && run.at === rateSpot) ??
+      (rateAt < 0 ? runs.filter((run) => run.media).pop() : undefined));
   // Where a question went is a line of the chat, like "대화했어요", not a part
   // of the balloon it came with: it stands outside the row, on the chat's axis.
   const routed = m.choice?.routed ? m.choice : null;
@@ -2151,9 +2162,27 @@ function IncomingView({
         {!quoteInside ? (
           <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} alone marksAgent={agent?.id} />
         ) : null}
-        {bubbleRuns(raw).map((run) =>
+        {runs.map((run) =>
           run.media ? (
-            <div className="msg-media" key={m.id + "-media-" + run.at}>
+            <MediaRow
+              key={m.id + "-media-" + run.at}
+              ts={m.ts}
+              pictures={() => run.parts.flatMap((part) => pictureRefs(part, defs, workDir(agent)))}
+              onReply={onReply}
+              rate={
+                rateable && agent ? (
+                  <RateButtons agent={agent.id} id={m.id} text={body} onPress={() => setRateSpot(run.at)} />
+                ) : undefined
+              }
+              mark={
+                markRun === run && agent ? (
+                  <>
+                    <RateMark agent={agent.id} id={m.id} text={body} />
+                    <ReasonAsk agent={agent.id} id={m.id} />
+                  </>
+                ) : null
+              }
+            >
               {run.parts.map((part, j) => (
                 <MdBody
                   key={m.id + "-media-" + (run.at + j)}
@@ -2167,7 +2196,7 @@ function IncomingView({
                   marksAgent={agent?.id}
                 />
               ))}
-            </div>
+            </MediaRow>
           ) : pendingAsk ? null : (
             <div className="bubble-stack" key={m.id + "-words-" + run.at}>
           {run.parts.map((part, j) => {
@@ -2245,12 +2274,12 @@ function IncomingView({
                     }
                     rate={
                       i === rateAt && agent ? (
-                        <RateButtons agent={agent.id} id={m.id} text={body} />
+                        <RateButtons agent={agent.id} id={m.id} text={body} onPress={() => setRateSpot(null)} />
                       ) : undefined
                     }
                   />
                 ) : null}
-                {i === rateAt && agent ? (
+                {i === rateAt && !markRun && agent ? (
                   <>
                     <RateMark agent={agent.id} id={m.id} text={body} />
                     <ReasonAsk agent={agent.id} id={m.id} />
@@ -4934,7 +4963,11 @@ function Bubble({
         ) : null}
         {media.length ? (
           <RegionBadgeContext.Provider value={badges}>
-            <div className="msg-media">
+            <MediaRow
+              ts={m.ts}
+              pictures={() => media.flatMap((part) => pictureRefs(part, undefined, workDir(currentAgent)))}
+              onReply={sending ? undefined : onReply}
+            >
               {media.map((part, i) => (
                 <MdBody
                   key={m.id + "-media-" + i}
@@ -4947,7 +4980,7 @@ function Bubble({
                   marksAgent={currentAgent?.id}
                 />
               ))}
-            </div>
+            </MediaRow>
           </RegionBadgeContext.Provider>
         ) : null}
         {prose.trim() || sent.groups.length ? (
@@ -4996,13 +5029,14 @@ function Bubble({
                 ? () =>
                     onEdit(
                       body,
-                      replies.map((reply) => ({
+                      groupPictureReplies(replies).map((reply) => ({
                         id: reply.id,
                         from: reply.from,
                         who: quoteWho(reply.from, agents, t),
                         text: reply.snippet,
                         regions: reply.regions,
                         partial: reply.partial,
+                        refs: reply.refs,
                       })),
                     )
                 : undefined
@@ -5010,6 +5044,56 @@ function Bubble({
           />
         ) : null}
       </div>
+    </div>
+  );
+}
+
+/**
+ * A message's pictures, drawn as one with the buttons of a balloon: its time,
+ * a reply to all of them, and on a bot's reply its thumbs. A right click on
+ * one picture replies to that one (FileMenu).
+ */
+function MediaRow({
+  ts,
+  pictures,
+  onReply,
+  rate,
+  mark,
+  children,
+}: {
+  ts: number;
+  /** The pictures in the group, as a reply names them. */
+  pictures: () => string[];
+  onReply?: (target: ReplyTarget) => void;
+  rate?: ReactNode;
+  mark?: ReactNode;
+  children: ReactNode;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = row.current;
+    if (!el || !onReply) return;
+    pictureRows.set(el, (path) => onReply(pictureTarget([path])));
+    return () => void pictureRows.delete(el);
+  }, [onReply]);
+  // A group of clips only has nothing a reply can quote.
+  const some = !!onReply && pictures().length > 0;
+  return (
+    <div className="bubble-row media-row has-actions" ref={row}>
+      <div className="msg-media">{children}</div>
+      <MsgActions
+        ts={ts}
+        onReply={
+          some
+            ? () => {
+                const refs = pictures();
+                if (refs.length) onReply(pictureTarget(refs));
+              }
+            : undefined
+        }
+        rate={rate}
+      />
+      {mark}
     </div>
   );
 }
@@ -5101,7 +5185,7 @@ export function MsgActions({
 }) {
   const { locale } = useLocale();
   const { day, time } = messageClockParts(ts, locale);
-  if (!copy && !onReply) return null;
+  if (!copy && !onReply && !rate) return null;
   return (
     <div className="msg-actions">
       {time ? (
