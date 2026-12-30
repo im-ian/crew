@@ -475,6 +475,8 @@ fn after_events(mut known: MemorySeen, events: &[MemoryEvent]) -> MemorySeen {
 /// one in a turn stopped after it, or in one the CLI began itself, counts.
 fn notes_folded(agent_id: &str) {
     memory_events().remove(agent_id);
+    crate::cli_copies::untell(agent_id, Kind::Memory);
+    crate::cli_copies::untell(agent_id, Kind::Lessons);
     if let Some(mut known) = load_memory_seen(agent_id).filter(|k| k.seen != k.start) {
         known.seen = known.start.clone();
         let _ = save_memory_seen(agent_id, &known);
@@ -1557,6 +1559,7 @@ fn run_turn(
     // stopped: nothing left by an older session is to stand for it.
     if !resume {
         let _ = save_memory_seen(&session.id, &memory_seen);
+        crate::cli_copies::untell(&session.id, Kind::Memory);
     }
     let known = load_lessons_seen(&session.id);
     let lessons_raw = crate::feedback::block(&session.id);

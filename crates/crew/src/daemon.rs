@@ -21879,6 +21879,8 @@ esac
             };
 
             assert_eq!(told(&turn("하나")), "");
+            crate::feedback::lesson_put(&bot, None, "나중에 생긴 규칙", true).unwrap();
+            assert!(turn("규칙").contains("나중에 생긴 규칙"));
 
             // Its own line is not sent back; another's is, by itself.
             own("봇이쓴줄");
@@ -21916,7 +21918,9 @@ esac
             wait_for("the compact was not kept", &folded);
             stop_turn(&bot).unwrap();
             wait_idle(&bot);
-            since_start(&turn("일곱"));
+            let call = turn("일곱");
+            since_start(&call);
+            assert!(call.contains("Your feedback lessons changed") && call.contains("나중에 생긴 규칙"), "{call}");
 
             // Another AI takes a turn; what it saved is news to the bot's own.
             crate::fallback::save(&[crate::fallback::Candidate {
