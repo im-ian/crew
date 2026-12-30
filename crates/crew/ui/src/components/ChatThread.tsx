@@ -24,11 +24,13 @@ import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import type { ReplyTarget } from "../reply";
 import { groupPictureReplies, pictureTarget, replyBody, splitReplies } from "../reply";
-import { pictureRows, pictureWords } from "../pictureRows";
+import { samePicture } from "../bookmarkHold";
+import { pictureRows, type PictureRow } from "../pictureRows";
 import { regionCopy, sentRegions } from "../regionNotes";
 import { markSkills, plainSkills } from "../skillLine";
-import type { BookmarkPart,
+import type {
   AgentInfo,
+  BookmarkPart,
   ChatMessage,
   ChoiceCard as ChoiceCardData,
   SpawnPick,
@@ -39,7 +41,7 @@ import type { BookmarkPart,
 import { resolveFace } from "../avatar";
 import { botTint } from "../botTint";
 import { bubbleRuns, isMediaBlock, splitBubbles } from "../bubbles";
-import { chatAlbum, mediaKey, partKey, PictureAlbumProvider, pictureRefs, proseKey } from "../pictureAlbum";
+import { chatAlbum, mediaKey, partKey, PictureAlbumProvider, pictureRefs, pictureSource, pictureSources, proseKey } from "../pictureAlbum";
 import { messageDefinitions } from "../markdown";
 import { displayWho, noteRef, subagentFace } from "../peek";
 import {
@@ -141,7 +143,7 @@ import { Avatar } from "./Avatar";
 import { quoteFrom } from "./ReplyQuote";
 import { RegionBadgeContext, RegionNotes } from "./RegionNotes";
 import { ReplyQuotes } from "./ReplyQuotes";
-import { BookmarkButton, BookmarkMark, BookmarkProvider, CardRow, PictureMark, useCardBookmark } from "./Bookmarks";
+import { BookmarkButton, BookmarkMark, BookmarkProvider, CardRow, ShotMarks, useBookmark, useCardBookmark } from "./Bookmarks";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
 import { ChoiceCompare } from "./ChoiceCompare";
@@ -230,12 +232,15 @@ function MsgSlot({
   );
 }
 
-/** The card or the picture group `part` points at inside a message's row. */
+/** The card or the picture `part` points at inside a message's row. */
 function partElement(row: Element, part: BookmarkPart | null): Element | null {
   if (!part) return null;
   if (part.kind === "card") return row.querySelector(".card-row");
+  // A "+N" cell stands for every picture it folds.
   return (
-    [...row.querySelectorAll(".media-row")].find((group) => pictureWords.get(group)?.includes(part.path)) ?? null
+    [...row.querySelectorAll<HTMLElement>("[data-shot]")].find((cell) =>
+      (JSON.parse(cell.dataset.shot!) as string[]).some((path) => samePicture(path, part.path)),
+    ) ?? null
   );
 }
 
@@ -5152,22 +5157,43 @@ function MediaRow({
   useEffect(() => {
     const el = row.current;
     if (!el || !onReply) return;
-    pictureRows.set(el, (path) => onReply(pictureTarget([path])));
+    pictureRows.set(el, {
+      reply: (path) => onReply(pictureTarget([path])),
+      bookmark: (path) => one.current(path),
+    });
     return () => void pictureRows.delete(el);
   }, [onReply]);
   const pictures = () => parts.flatMap((part) => pictureRefs(part, defs, baseDir));
-  // A group of clips only has nothing a reply can quote. Reading it parses
+  // A group of clips only has nothing to quote or keep. Reading it parses
   // markdown, so only new content does it, not each redraw of a long chat.
   const words = parts.join("\n\n");
-  useEffect(() => {
-    if (row.current) pictureWords.set(row.current, words);
-  }, [words]);
   const can = !!onReply;
-  const some = useMemo(() => can && pictures().length > 0, [can, words, defs, baseDir]);
+  const kept = useMemo(
+    () => (can ? parts.flatMap((part) => pictureSources(part, defs, baseDir)) : []),
+    [can, words, defs, baseDir],
+  );
+  const some = kept.length > 0;
+  const bookmark = useBookmark(id, kept);
+  // Read as the menu opens, so the row's registration does not follow every change.
+  const one = useRef<PictureRow["bookmark"]>(() => null);
+  one.current = (path) => {
+    const written = parts.map((part) => pictureSource(path, part, defs, baseDir)).find(Boolean);
+    if (!bookmark || !written) return null;
+    const on = bookmark.has(written);
+    return { on, toggle: () => bookmark.set(!on, false, written) };
+  };
+  // One mark for the row when all are kept; else each kept picture wears its
+  // own, and stays so while a press on one of them moves.
+  const whole = kept.length < 2 || !!bookmark?.moving || (!!bookmark?.on && !bookmark.oneMoving);
   return (
     <div className="bubble-row media-row has-actions" ref={row}>
-      <div className="msg-media">{children}</div>
+      <div className="msg-media">
+        <ShotMarks.Provider value={bookmark ? { id, each: !whole } : null}>{children}</ShotMarks.Provider>
+      </div>
+      {some && whole ? <BookmarkMark id={id} pictures={kept} /> : null}
       <MsgActions
+        id={id}
+        pictures={kept}
         ts={ts}
         onReply={
           some && onReply
@@ -5179,7 +5205,6 @@ function MediaRow({
         }
         rate={rate}
       />
-      <PictureMark id={id} words={words} />
       {mark}
     </div>
   );
@@ -5273,9 +5298,12 @@ export function MsgActions({
   onReply,
   rate,
   id,
+  pictures,
 }: {
   /** The message, for its bookmark button. */
   id?: string;
+  /** Set on a picture group: the button keeps these, not the words. */
+  pictures?: string[];
   copy?: string;
   ts?: number;
   onReply?: () => void;
@@ -5288,7 +5316,7 @@ export function MsgActions({
       <MsgTime ts={ts} />
       {copy ? <CopyButton text={copy} /> : null}
       {onReply ? <ReplyButton onClick={onReply} /> : null}
-      {onReply && id ? <BookmarkButton id={id} /> : null}
+      {onReply && id ? <BookmarkButton id={id} pictures={pictures} /> : null}
       {rate}
     </div>
   );

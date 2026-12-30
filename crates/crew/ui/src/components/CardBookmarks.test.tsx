@@ -148,9 +148,27 @@ describe("a bookmarked picture", () => {
 
   it("is where a jump to it goes", () => {
     draw(msg({ text: words }), {}, part);
-    const groups = document.querySelectorAll(".media-row");
-    expect(groups[1].classList.contains("flash")).toBe(true);
-    expect(groups[0].classList.contains("flash")).toBe(false);
+    const cells = [...document.querySelectorAll(".flash")];
+    expect(cells).toHaveLength(1);
+    expect(cells[0].querySelector("img")!.getAttribute("alt")).toBe("b");
+  });
+});
+
+describe("a picture among others", () => {
+  const urls = ["a", "b", "c", "d", "e", "f"].map((n) => `![${n}](https://example.com/${n}.png)`);
+  const jump = (path: string) => {
+    draw(msg({ text: urls.join("\n") }), {}, { kind: "image", path });
+    return [...document.querySelectorAll(".flash")].map((cell) => cell.querySelector("img")!.getAttribute("alt"));
+  };
+
+  it("flashes alone on a jump", () => {
+    expect(jump("https://example.com/b.png")).toEqual(["b"]);
+  });
+
+  it("flashes the +N cell when it is folded into it", () => {
+    const flashed = jump("https://example.com/f.png");
+    expect(flashed).toHaveLength(1);
+    expect(document.querySelectorAll(".flash .md-gallery-more")).toHaveLength(1);
   });
 });
 

@@ -3877,6 +3877,17 @@ button.sys-note:focus-visible {
 .bookmark-mark svg {
   fill: currentColor;
 }
+/* On pictures the mark keeps a thin edge in the window's ground color, the
+   opposite of the mark's own, so it shows on light and dark pictures. */
+.media-row .bookmark-mark {
+  filter: drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 1px var(--bg));
+}
+.md-shot > .bookmark-mark,
+.md-lone > .bookmark-mark { right: var(--space-8); }
+/* The area count keeps its corner, under the mark. */
+.md-shot:has(> .bookmark-mark) > .region-count { top: 10px; }
+.md-lone { position: relative; display: block; width: fit-content; max-width: 100%; }
+.md-lone:has(> .region-count) > .bookmark-mark { right: auto; left: var(--space-8); }
 .copy-btn.bookmark-btn[data-on] { color: var(--bookmark); }
 .bookmark-btn[data-on] svg { fill: currentColor; }
 /* A bookmark the user has just put on or taken off (Bookmarks.tsx). The
@@ -3954,7 +3965,8 @@ button.sys-note:focus-visible {
   border-radius: var(--radius-xl);
   animation: msg-flash 1.5s var(--ease-out);
 }
-.media-row.flash > .msg-media {
+.md-shot.flash,
+.md-lone.flash {
   border-radius: var(--radius-xl);
   animation: msg-flash 1.5s var(--ease-out);
 }
