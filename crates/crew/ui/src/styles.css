@@ -15610,6 +15610,7 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
   margin: 0;
   font-size: var(--text-xl);
 }
+.bm-title svg { color: var(--bookmark); }
 .bm-body {
   flex: 1;
   min-height: 0;
@@ -15769,6 +15770,7 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
   opacity: 0;
   pointer-events: none;
 }
+.bm-remove svg { color: var(--bookmark); }
 .bm-row:hover .bm-remove,
 .bm-row:focus-within .bm-remove {
   opacity: 1;
@@ -15820,8 +15822,8 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: var(--ink);
-  color: var(--bg);
+  background: var(--bookmark);
+  color: #fff;
 }
 /* The rail's door to the list, under the search. Not a chat row, so the keys
    that walk the bots pass it by. */
@@ -15845,6 +15847,7 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
 .rail-bookmarks:hover { background: var(--hover); }
 .rail-bookmarks.active { background: var(--active); }
 .rail-bookmarks svg { flex-shrink: 0; }
+.rail-bookmarks.active svg { color: var(--bookmark); }
 .rail-bookmarks-count {
   margin-left: auto;
   color: var(--faint);
