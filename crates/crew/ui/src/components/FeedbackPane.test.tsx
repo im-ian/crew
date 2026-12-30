@@ -8,7 +8,7 @@ import type { BotFeedback } from "../api";
 import { translate } from "../i18n";
 import { resetFeedbackStore, useUndo } from "../feedbackStore";
 import type { AgentInfo } from "../types";
-import { FeedbackPane } from "./FeedbackPane";
+import { FeedbackPane, REFRESH_MS } from "./FeedbackPane";
 
 const { store, rateCalls } = vi.hoisted(() => ({
   store: new Map<string, BotFeedback>(),
@@ -167,5 +167,20 @@ describe("the 피드백 tab", () => {
     store.set("impl", { marks: [] });
     await mount();
     expect(document.querySelector(".feedback-pane")?.textContent).toContain("아직 남긴 피드백이 없어요");
+  });
+
+  it("shows a line the daemon writes while the tab is open", async () => {
+    vi.useFakeTimers();
+    await mount();
+    expect(document.body.textContent).not.toContain("세 줄 안으로 답하기");
+    const fb = store.get("impl")!;
+    store.set("impl", {
+      marks: fb.marks,
+      lessons: [{ id: "L9", keep: false, text: "세 줄 안으로 답하기", count: 1, last: Date.now() }],
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REFRESH_MS);
+    });
+    expect(document.body.textContent).toContain("세 줄 안으로 답하기");
   });
 });

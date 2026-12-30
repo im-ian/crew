@@ -71,7 +71,6 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::FeedbackRate { .. }
         | Request::CancelHeld { .. }
         | Request::Tell { .. }
-        | Request::FeedbackLesson { .. }
         | Request::ShowFile { .. }
         | Request::Reconnect { .. }
         | Request::Input { .. }
@@ -313,7 +312,6 @@ fn answers(req: &Request, ev: &Event) -> bool {
         // A stream: nothing on it ends the call.
         Request::Subscribe => false,
         Request::Tell { .. } => matches!(ev, Event::Told { .. } | Event::Ok),
-        Request::FeedbackLesson { .. } => matches!(ev, Event::Ok),
         Request::Snapshot { .. } => matches!(ev, Event::Snapshot { .. }),
         Request::Messages { .. } => matches!(ev, Event::Messages { .. }),
         Request::PictureQuotes { .. } => matches!(ev, Event::PictureQuotes { .. }),

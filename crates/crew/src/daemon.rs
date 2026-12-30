@@ -7637,6 +7637,7 @@ pub async fn run() -> anyhow::Result<()> {
     spawn_status_ticker();
     spawn_transcript_ticker();
     spawn_routine_ticker();
+    crate::feedback_summary::spawn(|id| configs().lock().ok()?.get(id).cloned());
     crate::retention::spawn(retention_keys, retention_chat);
     spawn_build_cache_ticker();
     // Mobile access, off unless the user turned it on. Its requests come back
@@ -8316,7 +8317,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::HoldSend { .. }
             // An answer says whether a guess is a secret: not for a bot.
             | Request::SecretCheck { .. }
-            // A bot's lessons go through `FeedbackLesson`.
+            // The bot's lessons are the daemon's and the user's to write.
             | Request::LessonPut { .. }
             | Request::FeedbackRate { .. }
             | Request::CancelHeld { .. }
@@ -8383,7 +8384,6 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
         // Which skills it sees and changes goes by who it is.
         Request::Skill { op, .. } => Request::Skill { agent: Some(me), op },
         // A bot writes only its own lessons.
-        Request::FeedbackLesson { mark, keep, text, same, .. } => Request::FeedbackLesson { agent: me, mark, keep, text, same },
         // Only a card the user handed to this bot: `answer_as` checks it.
         Request::AnswerAs { card_id, picks, values, decline, ask_user, .. } => Request::AnswerAs { from: me, card_id, picks, values, decline, ask_user },
         Request::ShowFile { path, .. } => Request::ShowFile { agent: me, path },
@@ -8781,18 +8781,6 @@ fn event_line(ev: &Event) -> anyhow::Result<String> {
 fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Event> {
     match req {
         Request::Ping => vec![Event::Pong],
-        Request::FeedbackLesson { agent, mark, keep, text, same } => {
-            use crate::feedback::Taught;
-            let taught = match (&same, keep, &text) {
-                (Some(id), _, _) => Ok(Taught::Same(id)),
-                (None, Some(keep), Some(text)) => Ok(Taught::New { keep, text }),
-                _ => Err("a lesson needs --keep, --avoid or --same".to_string()),
-            };
-            match taught.and_then(|taught| crate::feedback::lesson(&agent, &mark, taught)) {
-                Ok(_) => vec![Event::Ok],
-                Err(message) => vec![Event::Error { message }],
-            }
-        }
         // `event_line` masks it on its way out.
         Request::Notes { notes } => vec![match crate::memory::shown(&notes) {
             Ok(text) => Event::Notes { text },
@@ -21615,9 +21603,11 @@ exec sleep 5"#;
             crate::feedback::rate(&bot, "m1", Some(false), &format!("이유 {VALUE}"), "").unwrap();
             let call = turn("여섯");
             assert_eq!(news(&call), [true; 3], "{call}");
-            for note in ["새 줄", "새 공유 줄", "새 레슨", "이유 •••", "공유 \"•••\"", "그룹 \"•••\"", "이름 •••"] {
+            for note in ["새 줄", "새 공유 줄", "새 레슨", "공유 \"•••\"", "그룹 \"•••\"", "이름 •••"] {
                 assert!(call.contains(note), "{note}: {call}");
             }
+            // The mark itself is not the bot's to read.
+            assert!(!call.contains("이유"), "{call}");
             assert!(!call.contains(VALUE), "{call}");
             assert!(!copies().contains(VALUE), "{}", copies());
             for id in [&bot, &mate] {
@@ -26125,43 +26115,48 @@ esac"#,
             };
             const BLOCK: &str = "From the user's 👍/👎";
             let (prompt, args) = turn("one");
-            assert!(!prompt.contains("The user rated") && !args.contains(BLOCK), "{prompt}");
+            assert!(!prompt.contains("feedback lessons") && !args.contains(BLOCK), "{prompt}");
 
+            // A mark alone brings the bot nothing: it is not asked about it.
             crate::feedback::rate(&bot, "m1", Some(false), "너무 길어요", "PR 올렸어요.").unwrap();
-            let (prompt, _) = turn("two");
-            assert!(prompt.contains("The user rated") && prompt.contains("mark m1"), "{prompt}");
-            assert!(prompt.ends_with("two"), "{prompt}");
-            let (prompt, _) = turn("three");
-            assert!(!prompt.contains("The user rated"), "asked once: {prompt}");
+            let (prompt, args) = turn("two");
+            assert!(!prompt.contains("너무 길어요") && !prompt.contains("feedback lessons"), "{prompt}");
+            assert!(!args.contains("너무 길어요"), "{args}");
 
-            // The bot's line comes in through its own command, under its own name.
-            let taught = authorize(
-                &crate::caller::Caller::Bot(bot.clone()),
-                Request::FeedbackLesson {
-                    agent: "someone-else".into(),
-                    mark: "m1".into(),
-                    keep: Some(false),
-                    text: Some("세 줄 안으로 답하기".into()),
-                    same: None,
-                },
-            )
-            .unwrap();
-            let (shutdown, _) = tokio::sync::watch::channel(false);
-            assert!(matches!(dispatch(taught, &shutdown)[..], [Event::Ok]));
-
+            // The first line comes whole, the session having none.
+            let mark = crate::feedback::get(&bot).marks[0].clone();
+            let taught = crate::feedback::Taught::New { keep: false, text: "세 줄 안으로 답하기" };
+            crate::feedback::lesson(&bot, &mark, taught).unwrap();
             let (prompt, args) = turn("four");
             assert!(prompt.contains("Your feedback lessons changed") && prompt.contains("세 줄 안으로 답하기"), "{prompt}");
+            assert!(prompt.contains("<lessons>"), "{prompt}");
             assert!(!args.contains("세 줄 안으로 답하기"), "the session keeps the instructions it started with");
             let (prompt, _) = turn("five");
             assert!(!prompt.contains("feedback lessons"), "{prompt}");
 
+            // After that only what changed goes.
+            crate::feedback::lesson_put(&bot, None, "표는 쓰지 않기", false).unwrap();
+            let (prompt, _) = turn("added");
+            assert!(prompt.contains("Added:") && prompt.contains("표는 쓰지 않기"), "{prompt}");
+            assert!(!prompt.contains("세 줄 안으로 답하기") && !prompt.contains("<lessons>"), "{prompt}");
+            crate::feedback::lesson_put(&bot, Some("L1"), "두 줄 안으로 답하기", false).unwrap();
+            let (prompt, _) = turn("changed");
+            assert!(prompt.contains("Changed (old -> new):") && prompt.contains("두 줄 안으로 답하기"), "{prompt}");
+            assert!(!prompt.contains("표는 쓰지 않기"), "{prompt}");
+            crate::feedback::lesson_remove(&bot, "L2").unwrap();
+            let (prompt, _) = turn("removed");
+            assert!(prompt.contains("Removed, stop following:") && prompt.contains("표는 쓰지 않기"), "{prompt}");
+
+            // A compact may have folded those notes: all the lines come again.
             turn("compact-me");
             let (prompt, _) = turn("six");
-            assert!(prompt.contains("Your feedback lessons changed"), "told again after a compact: {prompt}");
+            assert!(prompt.contains("<lessons>") && prompt.contains("두 줄 안으로 답하기"), "told again: {prompt}");
+            let (prompt, _) = turn("after");
+            assert!(!prompt.contains("feedback lessons"), "{prompt}");
 
             reset_agent(&bot, false).unwrap();
             let (prompt, args) = turn("seven");
-            assert!(args.contains(BLOCK) && args.contains("세 줄 안으로 답하기"), "{args}");
+            assert!(args.contains(BLOCK) && args.contains("두 줄 안으로 답하기"), "{args}");
             assert!(!args.contains("# Your memory\n"), "lessons need no memory heading: {args}");
             assert!(!prompt.contains("feedback lessons"), "{prompt}");
             remove_agent(&bot).unwrap();

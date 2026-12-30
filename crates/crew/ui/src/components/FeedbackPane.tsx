@@ -3,7 +3,7 @@
 // the start of the reply, and which lesson it went to.
 import { useEffect, useState, type ReactNode } from "react";
 import { api, type FeedbackMark } from "../api";
-import { offerUndo, rate, setBotFeedback, useBotFeedback } from "../feedbackStore";
+import { offerUndo, rate, refreshBotFeedback, useBotFeedback } from "../feedbackStore";
 import { useLocale } from "../LocaleContext";
 import { CornerDownRight, ThumbsDown, ThumbsUp, Trash2 } from "../icons";
 import { markState } from "../feedbackLessons";
@@ -15,6 +15,9 @@ import { FeedbackLessons } from "./FeedbackLessons";
 import { MediaPreview, type Shot } from "./MediaPreview";
 
 type Filter = "all" | "up" | "down";
+
+/** How often an open tab reads the daemon's copy again. */
+export const REFRESH_MS = 3000;
 
 export function FeedbackPane({
   open,
@@ -33,18 +36,23 @@ export function FeedbackPane({
   // A thumbnail opened big, with the other pictures of the same reply beside it.
   const [big, setBig] = useState<{ shots: Shot[]; start: number } | null>(null);
 
-  // A mark left from the phone lands in the daemon, not in this copy.
+  // A mark left from the phone lands in the daemon, and the daemon writes the
+  // lines in the background: neither reaches this copy on its own.
   useEffect(() => {
     if (!open || !id) return;
     let live = true;
-    Promise.resolve()
-      .then(() => api.feedbackGet(id))
-      .then((next) => {
-        if (live && next) setBotFeedback(id, next);
-      })
-      .catch(() => {});
+    const read = () =>
+      void Promise.resolve()
+        .then(() => api.feedbackGet(id))
+        .then((next) => {
+          if (live && next) refreshBotFeedback(id, next);
+        })
+        .catch(() => {});
+    read();
+    const every = setInterval(read, REFRESH_MS);
     return () => {
       live = false;
+      clearInterval(every);
     };
   }, [open, id]);
 

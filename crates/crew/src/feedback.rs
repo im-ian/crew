@@ -3,8 +3,8 @@
 //! Crew home, so the window and a paired phone see the same marks. The raw
 //! marks stay here; only the short lessons drawn from them reach the bot.
 //!
-//! A new mark is put to the bot with its next turn (`ask`), the bot answers
-//! with one line (`lesson`), and `settle` keeps what it reads short.
+//! A new mark waits a moment, then the daemon makes one line of it with a call
+//! of its own (`feedback_summary`), and `settle` keeps what the bot reads short.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,10 +38,17 @@ const HALF_LIFE_DAYS: f64 = 30.0;
 const ALIKE: f64 = 0.6;
 /// Most pushed-out lines kept to be put back.
 const DROPPED_MAX: usize = 50;
-/// Most marks put to the bot with one turn.
-const ASK_MARKS: usize = 5;
-/// Most lines shown with them, for `--same`.
-const ASK_LINES: usize = 20;
+/// How long a new or changed mark waits before a call is made for it, so a
+/// reason typed after it and marks left in a row go together.
+pub const WAIT_MS: i64 = 60_000;
+/// Calls that may fail for a mark before it is given up on.
+pub const TRIES: u8 = 3;
+/// The wait after the first and the second failed call.
+const BACKOFF_MS: [i64; 2] = [5 * 60_000, 60 * 60_000];
+/// Most marks in one call.
+pub const CALL_MARKS: usize = 5;
+/// Most lines shown with them, to say one of them already says it.
+pub const CALL_LINES: usize = 20;
 /// Heads the block the bot reads.
 pub const HEADING: &str = "# Feedback lessons";
 
@@ -65,13 +72,43 @@ pub struct Mark {
     /// The lesson it went into, once one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lesson: Option<String>,
-    /// The bot was asked for a line about it. It is asked once.
+    /// No more calls are made for it: it gave a line or nothing, was given
+    /// up on, or was put to the bot itself by an earlier Crew.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
+    /// When it was left, turned over or given another reason, in milliseconds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub changed: i64,
+    /// Calls for it that failed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tries: u8,
+    /// No call before this, in milliseconds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub retry: i64,
     /// The reply is not in this bot's chat, as on a copy made without the
     /// chat, so there is nothing to go to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
+}
+
+impl Mark {
+    /// Still to be made into a line.
+    fn waiting(&self) -> bool {
+        !self.asked && self.lesson.is_none()
+    }
+
+    /// Whether this is still what a call was made for.
+    fn same_as(&self, was: &Mark) -> bool {
+        self.id == was.id
+            && self.waiting()
+            && self.up == was.up
+            && self.reason == was.reason
+            && self.changed == was.changed
+    }
+}
+
+fn is_zero<T: Default + PartialEq>(n: &T) -> bool {
+    *n == T::default()
 }
 
 /// A bot's marks, newest last, and the lessons drawn from them.
@@ -373,13 +410,15 @@ pub fn rate(
                         if mine.marks[i].up != up {
                             let old = mine.marks[i].lesson.take();
                             mine.unlink(old);
-                            mine.marks[i].asked = false;
                             mine.marks[i].ts = now_ms();
                         }
                         let m = &mut mine.marks[i];
-                        // A reason given after the bot was asked is worth asking with.
-                        if m.lesson.is_none() && m.reason != reason {
+                        // A reason given later is worth another call.
+                        if m.up != up || (m.lesson.is_none() && m.reason != reason) {
                             m.asked = false;
+                            m.changed = now_ms();
+                            m.tries = 0;
+                            m.retry = 0;
                         }
                         m.up = up;
                         m.reason = reason;
@@ -388,7 +427,8 @@ pub fn rate(
                         }
                     }
                     None => {
-                        mine.marks.push(Mark { id: id.to_string(), up, reason, quote, ts: now_ms(), lesson: None, asked: false, gone: false });
+                        let now = now_ms();
+                        mine.marks.push(Mark { id: id.to_string(), up, reason, quote, ts: now, changed: now, ..Default::default() });
                         if mine.marks.len() > MAX_ITEMS {
                             let extra = mine.marks.len() - MAX_ITEMS;
                             mine.marks.drain(..extra);
@@ -424,47 +464,98 @@ pub fn block(agent: &str) -> String {
     out
 }
 
-/// The note that asks the bot for a line about each mark it has not been
-/// asked about, and the marks it names. `asked` records them once a turn
-/// carried the note.
-pub fn ask(agent: &str) -> Option<(Vec<String>, String)> {
-    let mine = get(agent);
-    let marks: Vec<&Mark> =
-        mine.marks.iter().filter(|m| !m.asked && m.lesson.is_none()).take(ASK_MARKS).collect();
-    if marks.is_empty() {
-        return None;
-    }
-    let mut note = format!(
-        "[crew system] The user rated replies of yours. For each mark below, record one short lesson for your later turns: run `crew feedback lesson <mark-id> --keep \"<line>\"` or `--avoid \"<line>\"` (one line, up to {LINE_MAX} characters, in the user's language), or `--same <lesson-id>` when a line you already have says it. Skip a mark you cannot learn from. Do not copy lessons into your memory, and do not mention this in your reply. Then go on with the message after this note."
-    );
-    for mark in &marks {
-        let side = if mark.up { "👍" } else { "👎" };
-        note.push_str(&format!("\n- mark {}: {side}", mark.id));
-        if !mark.reason.is_empty() {
-            note.push_str(&format!(" because \"{}\"", mark.reason));
-        }
-        if !mark.quote.is_empty() {
-            note.push_str(&format!(" on your reply \"{}\"", mark.quote));
+/// What changed from one `block` to the next, a section each for the lines
+/// added, rewritten and removed. None when the same lines only moved.
+pub fn changes(before: &str, now: &str) -> Option<String> {
+    let rows = |text: &str| text.lines().filter_map(|l| l.strip_prefix("- ")).map(str::to_string).collect::<Vec<_>>();
+    let (old, new) = (rows(before), rows(now));
+    let mut gone: Vec<&String> = old.iter().filter(|l| !new.contains(l)).collect();
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    for line in new.iter().filter(|l| !old.contains(l)) {
+        match gone.iter().position(|was| alike(was, line) >= ALIKE) {
+            Some(at) => changed.push(format!("- {} -> {line}", gone.remove(at))),
+            None => added.push(format!("- {line}")),
         }
     }
-    let now = now_ms();
-    let mut lines: Vec<&Lesson> = mine.lessons.iter().filter(|l| !l.dropped).collect();
-    lines.sort_by(|a, b| b.score(now).total_cmp(&a.score(now)));
-    if !lines.is_empty() {
-        note.push_str("\nLines you have:");
-        for line in lines.into_iter().take(ASK_LINES) {
-            let side = if line.keep { "keep" } else { "avoid" };
-            note.push_str(&format!("\n- {} ({side}): {}", line.id, line.text));
-        }
-    }
-    Some((marks.iter().map(|m| m.id.clone()).collect(), note))
+    let gone: Vec<String> = gone.into_iter().map(|l| format!("- {l}")).collect();
+    let sections: Vec<String> = [("Added:", added), ("Changed (old -> new):", changed), ("Removed, stop following:", gone)]
+        .into_iter()
+        .filter(|(_, lines)| !lines.is_empty())
+        .map(|(title, lines)| format!("{title}\n{}", lines.join("\n")))
+        .collect();
+    (!sections.is_empty()).then(|| sections.join("\n"))
 }
 
-pub fn asked(agent: &str, ids: &[String]) -> Result<(), String> {
-    update(agent, |mine| {
-        for mark in mine.marks.iter_mut().filter(|m| ids.contains(&m.id)) {
-            mark.asked = true;
-        }
+/// The bots with marks a call is due for, and those marks. A bot waits while
+/// one of its marks is newer than `WAIT_MS`, so that what was left together
+/// goes together.
+pub fn due(now: i64) -> Vec<(String, Vec<Mark>)> {
+    read()
+        .into_iter()
+        .filter_map(|(agent, mine)| {
+            let mut ready: Vec<Mark> =
+                mine.marks.into_iter().filter(|m| m.waiting() && m.retry <= now).collect();
+            if ready.is_empty() || ready.iter().any(|m| m.changed > now.saturating_sub(WAIT_MS)) {
+                return None;
+            }
+            ready.truncate(CALL_MARKS);
+            Some((agent, ready))
+        })
+        .collect()
+}
+
+/// The lines a call is shown, the heaviest first.
+pub fn lines(agent: &str) -> Vec<Lesson> {
+    let now = now_ms();
+    let mut lines = get(agent).lessons;
+    lines.retain(|l| !l.dropped);
+    lines.sort_by(|a, b| b.score(now).total_cmp(&a.score(now)));
+    lines.truncate(CALL_LINES);
+    lines
+}
+
+/// Runs `f` on the mark a call was made for, unless it was taken back, turned
+/// over or re-reasoned meanwhile: then the call's answer is thrown away.
+fn settle_mark(
+    agent: &str,
+    was: &Mark,
+    f: impl FnOnce(&mut BotFeedback, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    update(agent, |mine| match mine.marks.iter().position(|m| m.same_as(was)) {
+        Some(at) => f(mine, at),
+        None => Ok(()),
+    })
+}
+
+/// There is no line to draw from this mark.
+pub fn nothing(agent: &str, was: &Mark) -> Result<(), String> {
+    settle_mark(agent, was, |mine, at| {
+        mine.marks[at].asked = true;
+        Ok(())
+    })
+}
+
+/// No call can be made for this mark: the reason typed on a thumbs down is
+/// the line as it is; a mark without one only stays in the list.
+pub fn give_up(agent: &str, was: &Mark) -> Result<(), String> {
+    let text = line_text(&was.reason).ok();
+    match text.filter(|text| !was.up && crate::secrets::found_in(text).is_none()) {
+        Some(text) => lesson(agent, was, Taught::New { keep: false, text: &text }),
+        None => nothing(agent, was),
+    }
+}
+
+/// A call for this mark failed: it is tried again later, and given up on
+/// after `TRIES`.
+pub fn failed(agent: &str, was: &Mark, now: i64) -> Result<(), String> {
+    if was.tries.saturating_add(1) >= TRIES {
+        return give_up(agent, was);
+    }
+    settle_mark(agent, was, |mine, at| {
+        let mark = &mut mine.marks[at];
+        mark.tries += 1;
+        mark.retry = now + BACKOFF_MS[usize::from(mark.tries - 1).min(BACKOFF_MS.len() - 1)];
         Ok(())
     })
 }
@@ -511,7 +602,7 @@ fn alike(a: &str, b: &str) -> f64 {
     (2 * shared) as f64 / all as f64
 }
 
-/// What a bot says a mark taught it.
+/// What a call says a mark taught.
 #[derive(Clone, Copy)]
 pub enum Taught<'a> {
     New { keep: bool, text: &'a str },
@@ -519,18 +610,11 @@ pub enum Taught<'a> {
     Same(&'a str),
 }
 
-/// The bot's answer to `ask` for one mark. Returns the line's id.
-pub fn lesson(agent: &str, mark: &str, taught: Taught) -> Result<String, String> {
+/// Puts what a mark taught into the bot's lines, unless the mark is no longer
+/// what was read.
+pub fn lesson(agent: &str, was: &Mark, taught: Taught) -> Result<(), String> {
     let now = now_ms();
-    update(agent, |mine| {
-        let at = mine
-            .marks
-            .iter()
-            .position(|m| m.id == mark)
-            .ok_or_else(|| format!("no mark {mark}"))?;
-        if let Some(line) = &mine.marks[at].lesson {
-            return Err(format!("that mark already went into {line}"));
-        }
+    settle_mark(agent, was, |mine, at| {
         let same = match taught {
             Taught::Same(id) => Some(mine.line(id)?.id.clone()),
             // The same words again are the same line.
@@ -556,10 +640,10 @@ pub fn lesson(agent: &str, mark: &str, taught: Taught) -> Result<String, String>
             }
             (None, Taught::Same(id)) => return Err(format!("no lesson {id}")),
         };
-        mine.marks[at].lesson = Some(id.clone());
+        mine.marks[at].lesson = Some(id);
         mine.marks[at].asked = true;
         mine.settle(now, None);
-        Ok(id)
+        Ok(())
     })
 }
 
@@ -765,8 +849,26 @@ mod tests {
         rate("dev", mark, Some(true), "", "네.").unwrap();
     }
 
-    fn teach(mark: &str, keep: bool, text: &str) -> String {
-        lesson("dev", mark, Taught::New { keep, text }).unwrap()
+    fn mark(id: &str) -> Mark {
+        get("dev").marks.into_iter().find(|m| m.id == id).unwrap()
+    }
+
+    fn line_of(id: &str) -> Option<String> {
+        mark(id).lesson
+    }
+
+    fn teach(id: &str, keep: bool, text: &str) -> String {
+        lesson("dev", &mark(id), Taught::New { keep, text }).unwrap();
+        line_of(id).unwrap()
+    }
+
+    fn same(id: &str, line: &str) -> Result<(), String> {
+        lesson("dev", &mark(id), Taught::Same(line))
+    }
+
+    /// The marks a call would be made for, once they have waited.
+    fn due_ids() -> Vec<String> {
+        due(now_ms() + WAIT_MS + 1).into_iter().flat_map(|(_, marks)| marks).map(|m| m.id).collect()
     }
 
     fn read_texts() -> Vec<String> {
@@ -792,69 +894,132 @@ mod tests {
     }
 
     #[test]
-    fn a_new_mark_is_asked_about_once_and_its_line_links_back() {
-        with_home("feedback-ask", || {
-            assert_eq!(ask("dev"), None);
+    fn a_mark_waits_and_the_ones_left_in_a_row_go_together() {
+        with_home("feedback-wait", || {
+            let start = now_ms();
             down("m1", "너무 길어요");
-            let (ids, note) = ask("dev").unwrap();
-            assert_eq!(ids, ["m1"]);
-            assert!(note.contains("crew feedback lesson <mark-id>") && note.contains("Do not copy lessons into your memory"), "{note}");
-            assert!(note.contains("- mark m1: 👎 because \"너무 길어요\" on your reply \"PR #612 올렸어요.\""), "{note}");
-            assert!(!note.contains("Lines you have"), "{note}");
-            asked("dev", &ids).unwrap();
-            assert_eq!(ask("dev"), None, "asked once");
-
-            let id = teach("m1", false, "보고는 세 줄 안으로");
-            assert_eq!(id, "L1");
-            let fb = get("dev");
-            assert_eq!(fb.marks[0].lesson.as_deref(), Some("L1"));
-            assert_eq!((line(&fb, "L1").count, line(&fb, "L1").keep), (1, false));
-            assert!(lesson("dev", "m1", Taught::Same("L1")).is_err(), "one mark counts once");
-
-            // The next mark sees the line, and `--same` raises it.
-            down("m2", "");
-            let (_, note) = ask("dev").unwrap();
-            assert!(note.contains("- L1 (avoid): 보고는 세 줄 안으로"), "{note}");
-            let before = line(&get("dev"), "L1").last;
-            assert_eq!(lesson("dev", "m2", Taught::Same("L1")).unwrap(), "L1");
-            let fb = get("dev");
-            assert_eq!(line(&fb, "L1").count, 2);
-            assert!(line(&fb, "L1").last >= before);
-            // The same words again are the same line.
-            down("m3", "");
-            assert_eq!(teach("m3", false, "보고는 세 줄 안으로!"), "L1");
-
-            down("m4", "");
-            assert!(lesson("dev", "m4", Taught::Same("L9")).is_err());
-            assert!(lesson("dev", "none", Taught::Same("L1")).is_err());
-            assert!(lesson("dev", "m4", Taught::New { keep: true, text: &"가".repeat(LINE_MAX + 1) }).is_err());
+            assert!(due(start + WAIT_MS - 1_000).is_empty(), "not at once");
+            up("m2");
+            // The newer one holds both back until it has waited too.
+            update("dev", |f| {
+                f.marks[0].changed = start - WAIT_MS;
+                Ok(())
+            })
+            .unwrap();
+            assert!(due(start + 1_000).is_empty());
+            let found = due(now_ms() + WAIT_MS + 1);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].0, "dev");
+            assert_eq!(found[0].1.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
+            // Taken back while it waited: no call for it.
+            rate("dev", "m1", None, "", "").unwrap();
+            assert_eq!(due_ids(), ["m2"]);
+            // Only a few go in one call.
+            for i in 0..CALL_MARKS + 2 {
+                up(&format!("n{i}"));
+            }
+            assert_eq!(due_ids().len(), CALL_MARKS);
+            // A mark an earlier Crew put to the bot is not called for again.
+            update("dev", |f| {
+                f.marks.iter_mut().for_each(|m| m.asked = true);
+                Ok(())
+            })
+            .unwrap();
+            assert!(due_ids().is_empty());
         });
     }
 
     #[test]
-    fn a_mark_is_asked_about_again_only_when_it_says_more() {
-        with_home("feedback-reask", || {
+    fn a_line_links_back_to_its_mark_and_the_same_words_are_one_line() {
+        with_home("feedback-learn", || {
+            down("m1", "너무 길어요");
+            assert_eq!(teach("m1", false, "보고는 세 줄 안으로"), "L1");
+            assert_eq!((line(&get("dev"), "L1").count, line(&get("dev"), "L1").keep), (1, false));
+            assert!(due_ids().is_empty());
+            same("m1", "L1").unwrap();
+            assert_eq!(line(&get("dev"), "L1").count, 1, "one mark counts once");
+
+            down("m2", "");
+            let before = line(&get("dev"), "L1").last;
+            same("m2", "L1").unwrap();
+            assert_eq!(line(&get("dev"), "L1").count, 2);
+            assert!(line(&get("dev"), "L1").last >= before);
+            down("m3", "");
+            assert_eq!(teach("m3", false, "보고는 세 줄 안으로!"), "L1");
+
+            down("m4", "");
+            assert!(same("m4", "L9").is_err());
+            assert!(lesson("dev", &mark("m4"), Taught::New { keep: true, text: &"가".repeat(LINE_MAX + 1) }).is_err());
+            nothing("dev", &mark("m4")).unwrap();
+            assert!(due_ids().is_empty());
+            assert_eq!(line_of("m4"), None);
+        });
+    }
+
+    #[test]
+    fn what_was_found_for_a_changed_mark_is_thrown_away() {
+        with_home("feedback-stale", || {
+            let taught = Taught::New { keep: false, text: "존댓말로 답하기" };
+            // Turned over, re-reasoned or taken back while a call was out.
             down("m1", "");
-            asked("dev", &ask("dev").unwrap().0).unwrap();
-            down("m1", "말투");
-            assert!(ask("dev").unwrap().1.contains("말투"), "the reason came after");
-            teach("m1", false, "존댓말로 답하기");
-            down("m1", "틀렸어요");
-            assert_eq!(ask("dev"), None, "it already has its line");
-            // Turned over, it is a new mark, and no longer stands behind the line.
+            let was = mark("m1");
             up("m1");
+            lesson("dev", &was, taught).unwrap();
             assert!(get("dev").lessons.is_empty());
-            assert_eq!(ask("dev").unwrap().0, ["m1"]);
-            // Taken back, its count goes with it; a line the others hold stays.
-            let id = teach("m1", true, "짧게 답하기");
+            assert_eq!(due_ids(), ["m1"], "the new side still waits");
+
+            down("m2", "");
+            let was = mark("m2");
+            down("m2", "말투");
+            lesson("dev", &was, taught).unwrap();
+            failed("dev", &was, now_ms()).unwrap();
+            assert!(get("dev").lessons.is_empty());
+            assert_eq!(mark("m2").tries, 0);
+
+            down("m3", "");
+            let was = mark("m3");
+            rate("dev", "m3", None, "", "").unwrap();
+            lesson("dev", &was, taught).unwrap();
+            assert!(get("dev").lessons.is_empty());
+
+            // Turned over after its line, it no longer stands behind it.
+            down("m4", "");
+            let id = teach("m4", false, "짧게 답하기");
+            up("m4");
+            assert!(get("dev").lessons.iter().all(|l| l.id != id));
+            assert!(due_ids().contains(&"m4".to_string()));
+            // Another reason on a mark that has its line asks for nothing.
+            down("m5", "");
+            teach("m5", false, "표로 정리하지 않기");
+            down("m5", "표가 싫어요");
+            assert!(!due_ids().contains(&"m5".to_string()));
+        });
+    }
+
+    #[test]
+    fn a_failed_call_is_tried_later_and_then_the_reason_is_the_line() {
+        with_home("feedback-giveup", || {
+            down("m1", "결론부터 말해 주세요");
             up("m2");
-            lesson("dev", "m2", Taught::Same(&id)).unwrap();
-            assert_eq!(line(&rate("dev", "m2", None, "", "").unwrap(), &id).count, 1);
-            // Only a few go with one turn.
-            for i in 0..ASK_MARKS + 2 {
-                up(&format!("n{i}"));
+            down("m3", "");
+            let now = now_ms() + WAIT_MS + 1;
+            for id in ["m1", "m2", "m3"] {
+                failed("dev", &mark(id), now).unwrap();
             }
-            assert_eq!(ask("dev").unwrap().0.len(), ASK_MARKS);
+            assert!(due(now + 4 * 60_000).is_empty(), "not again at once");
+            assert_eq!(due(now + 6 * 60_000)[0].1.len(), 3);
+            for id in ["m1", "m2", "m3"] {
+                failed("dev", &mark(id), now).unwrap();
+            }
+            assert!(due(now + 59 * 60_000).is_empty());
+            assert!(get("dev").lessons.is_empty());
+            for id in ["m1", "m2", "m3"] {
+                failed("dev", &mark(id), now).unwrap();
+            }
+            assert!(due(i64::MAX).is_empty(), "given up: never called for again");
+            assert_eq!(read_texts(), ["결론부터 말해 주세요"]);
+            assert_eq!(line_of("m2"), None, "an up stays in the list only");
+            assert_eq!(line_of("m3"), None, "so does a down with no reason");
         });
     }
 
@@ -865,10 +1030,10 @@ mod tests {
             let id = teach("m1", true, "결론부터 말하기");
             assert_eq!(block("dev"), "");
             up("m2");
-            lesson("dev", "m2", Taught::Same(&id)).unwrap();
+            same("m2", &id).unwrap();
             assert_eq!(block("dev"), "");
             up("m3");
-            lesson("dev", "m3", Taught::Same(&id)).unwrap();
+            same("m3", &id).unwrap();
             assert_eq!(read_texts(), ["결론부터 말하기"]);
             assert!(block("dev").starts_with(HEADING));
             assert!(block("dev").contains("Do not copy them into your memory"));
@@ -991,7 +1156,7 @@ mod tests {
             // `--same` on a pushed-out line brings it back too.
             let out = fb.lessons.iter().find(|l| l.dropped).unwrap().id.clone();
             down("g", "");
-            lesson("dev", "g", Taught::Same(&out)).unwrap();
+            same("g", &out).unwrap();
             assert!(!line(&get("dev"), &out).dropped);
         });
     }

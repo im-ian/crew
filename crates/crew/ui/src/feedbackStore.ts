@@ -57,6 +57,11 @@ export function setBotFeedback(agent: string, fb: BotFeedback) {
   emit();
 }
 
+/** `setBotFeedback` for a read made on a timer: the same as before draws nothing. */
+export function refreshBotFeedback(agent: string, fb: BotFeedback) {
+  if (JSON.stringify(cache.get(agent)) !== JSON.stringify(fb)) setBotFeedback(agent, fb);
+}
+
 /**
  * Leaves, changes or (`up: null`) takes back the mark on one reply. The
  * thread shows it at once and the daemon's answer replaces it.

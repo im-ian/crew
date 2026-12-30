@@ -183,7 +183,7 @@ crew secret curl NAME --header "Authorization: Bearer {NAME}" -- <curl 인자>
 
 긴 글을 붙여넣으면 메시지가 아니라 파일로 가므로, `save_paste`가 디스크에 쓰기 전에 데몬에 `SecretCheck`로 같은 검사를 묻는다. 걸리면 파일을 만들지 않고 글을 입력창에 넣으며, 시크릿 이름을 알려 준다. `SecretCheck`는 창만 쓸 수 있다. 봇이 쓰면 값을 맞혀 보는 데 쓸 수 있기 때문이다. 사용자가 고른 파일의 내용은 검사하지 않는다.
 
-메모(봇·공유·그룹 메모리, 팀 공용 메모), 레슨, 👎 평가에 적는 이유, 루틴의 이름·프롬프트에는 알려진 값을 저장하지 않는다. 저장은 모두 데몬 요청(`SaveNotes`·`TeamMemorySet`·`TeamMemoryAppend`·`LessonPut`·`FeedbackRate`·`FeedbackLesson`·`AddRoutine`·`EditRoutine`·`GroupAdd`)으로 들어오고, 데몬이 처리하기 전에 한 곳에서 검사한다(`daemon/secret_gate.rs`). 앱 설정과 `crew memory`·`share`·`group memory`도 파일을 직접 쓰지 않고 데몬에 맡긴다. 데몬이 꺼져 있을 때 사용자가 터미널에서 쓴 `crew` 명령만 검사 없이 직접 쓴다. 값을 가진 프로세스가 없기 때문이다. 팀 공용 메모는 이 컴퓨터를 벗어나는 글이라, 라우터로 보내기 전에 검사한다. 루틴을 고칠 때 말로 적은 일정은 cron으로만 남으므로 검사하지 않는다.
+메모(봇·공유·그룹 메모리, 팀 공용 메모), 레슨, 👎 평가에 적는 이유, 루틴의 이름·프롬프트에는 알려진 값을 저장하지 않는다. 저장은 모두 데몬 요청(`SaveNotes`·`TeamMemorySet`·`TeamMemoryAppend`·`LessonPut`·`FeedbackRate`·`AddRoutine`·`EditRoutine`·`GroupAdd`)으로 들어오고, 데몬이 처리하기 전에 한 곳에서 검사한다(`daemon/secret_gate.rs`). 데몬이 평가를 정리해 만든 레슨도 값이 들어 있으면 버리고, 그 호출에 보내는 글은 값을 가린 뒤 넣는다(`feedback_summary.rs`). 앱 설정과 `crew memory`·`share`·`group memory`도 파일을 직접 쓰지 않고 데몬에 맡긴다. 데몬이 꺼져 있을 때 사용자가 터미널에서 쓴 `crew` 명령만 검사 없이 직접 쓴다. 값을 가진 프로세스가 없기 때문이다. 팀 공용 메모는 이 컴퓨터를 벗어나는 글이라, 라우터로 보내기 전에 검사한다. 루틴을 고칠 때 말로 적은 일정은 cron으로만 남으므로 검사하지 않는다.
 
 - 기준은 가리기 목록(`Masks`)과 같다. 인코딩한 모양과, 방금 지우거나 바꾼 값(10분)도 걸린다.
 - 새로 들어온 글만 본다. 한 줄 추가는 예전부터 값이 있던 메모에도 되고, 전체 저장은 값이 남아 있으면 그 줄을 알려 주고 막는다. 값이 든 줄을 지운 저장은 된다. 복제·보관 복원처럼 이미 저장된 글을 옮기는 길은 검사하지 않아서 중간에 막혀 반만 저장되는 일이 없다. 새 그룹의 메모가 걸리면 그룹을 만들기 전에 거절한다.
