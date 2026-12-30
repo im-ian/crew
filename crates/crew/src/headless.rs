@@ -807,10 +807,12 @@ pub mod testing {
 /// Tests ring the first-output watch when they choose: once the stand-in
 /// CLI has shown it started, so a slow start on a loaded machine is not
 /// taken for a stall. Its own timer is set far off by the test. This one is
-/// for a stand-in that hangs: it gets a moment to show it is alive.
+/// for a stand-in that hangs: it is asked once, for a moment, and given up
+/// whatever a loaded machine makes of that.
 #[cfg(test)]
 pub fn ring_first_output_watch(session: &Arc<HeadlessSession>) {
-    ring_first_output_watch_for(session, Duration::from_millis(300), HOLD_LIMIT);
+    let once = Duration::from_millis(300);
+    ring_first_output_watch_for(session, once, once);
 }
 
 /// `ring_first_output_watch` with the waits of `watch_first_output`. Returns
