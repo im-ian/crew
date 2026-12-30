@@ -318,7 +318,7 @@ export function installWheelSwipe({ phases }: { phases: boolean }, doc: Document
     const hit = replyRow(target);
     if (!hit || !(target instanceof Element) || keepsSideways(target) || swipeBlocked(doc)) return null;
     return () => {
-      const pull = startPull(hit);
+      const pull = startPull(hit, true);
       // A dialog or a selection that came up meanwhile keeps the reply from starting.
       return { ...pull, settle: (fire) => pull.settle(fire && !swipeBlocked(doc)) };
     };

@@ -102,18 +102,30 @@ function room(row: HTMLElement, bubble: HTMLElement): { left: number; right: num
   return { left: Math.max(0, b.left - edge - 1), right: Math.max(0, clip.right - b.right - 1) };
 }
 
+/** The `left` an arrow can have in `row` and still be wholly inside the chat. */
+function arrowReach(row: HTMLElement): { min: number; max: number } {
+  const clip = (row.closest(".thread") ?? row.ownerDocument.documentElement).getBoundingClientRect();
+  if (!clip.width) return { min: -Infinity, max: Infinity };
+  const from = row.getBoundingClientRect().left;
+  // Two pixels for the armed arrow, which is drawn a little larger.
+  return { min: clip.left - from + 2, max: clip.right - from - ARROW_PX - 2 };
+}
+
 /**
- * Start pulling a balloon: it follows as far as the chat's edges let it, so
- * it is never cut off and the chat never scrolls sideways. A reply arrow shows
- * where it left and fills once the pull is far enough.
+ * Start pulling a balloon: it follows, a reply arrow shows where it left and
+ * fills once the pull is far enough. `inside` (a PC) keeps the balloon within
+ * the chat's edges and off the bot's face. Without it (a finger) the balloon
+ * goes the whole way, past the screen's edge as in a messenger, and the arrow
+ * stays on screen. `.thread` clips sideways, so the chat does not scroll.
  */
-export function startPull({ row, bubble, reply }: SwipeRow): Pull {
+export function startPull({ row, bubble, reply }: SwipeRow, inside: boolean): Pull {
   const doc = row.ownerDocument;
   window.clearTimeout(tidying.get(row));
   row.querySelectorAll(":scope > .swipe-reply").forEach((old) => old.remove());
   bubble.style.transition = "none";
   bubble.style.transform = "";
-  const limit = room(row, bubble);
+  const limit = inside ? room(row, bubble) : { left: SWIPE_MAX, right: SWIPE_MAX };
+  const reach = inside ? null : arrowReach(row);
   const icon = doc.createElement("span");
   icon.className = "swipe-reply";
   icon.innerHTML = REPLY_SVG;
@@ -156,7 +168,7 @@ export function startPull({ row, bubble, reply }: SwipeRow): Pull {
       bubble.style.transform = off ? `translateX(${off}px)` : "";
       // The arrow trails the edge the balloon left behind.
       const x = dx > 0 ? bubble.offsetLeft + off - ARROW_GAP - ARROW_PX : bubble.offsetLeft + bubble.offsetWidth + off + ARROW_GAP;
-      icon.style.left = `${x}px`;
+      icon.style.left = `${reach ? Math.max(reach.min, Math.min(reach.max, x)) : x}px`;
       icon.style.opacity = String(Math.min(1, Math.abs(dx) / REPLY_PX));
       const now = swipeArmed(dx);
       if (now !== armed) {

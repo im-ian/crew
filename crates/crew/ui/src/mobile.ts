@@ -637,7 +637,7 @@ export function installSwipeReply(doc: Document = document): () => void {
       d.mode = swipeIntent(dx, dy);
       if (d.mode === "swipe" && dx > 0 && d.x <= EDGE_PX) d.mode = "scroll";
       if (d.mode !== "swipe") return;
-      d.pull = startPull(d.hit);
+      d.pull = startPull(d.hit, false);
     }
     if (e.cancelable) e.preventDefault();
     d.pull?.move(dx);

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { REPLY_PX, SWIPE_MAX } from "./swipeReply";
+import { installSwipeReply } from "./mobile";
+import { REPLY_PX, SWIPE_MAX, swipeOffset } from "./swipeReply";
 import { installWheelSwipe, swipeThread, SCROLL_PHASE_EVENT, STUCK_MS, IDLE_MS, type ScrollNotice } from "./wheelSwipe";
 
 /** A push of two fingers: [deltaX, deltaY] per wheel, as a trackpad sends them. Negative x: fingers moving right. */
@@ -501,6 +502,35 @@ describe("where the balloon stops", () => {
     beside(200);
     expect(pulled()).toBe(-61);
     say("cancel");
+  });
+
+  // A wide bot's balloon on a 390px phone, 14px in from the left.
+  it("not at the edge under a finger, the arrow kept on screen", () => {
+    document.body.innerHTML = `<div class="thread">${row("a")}</div>`;
+    box($(".thread"), 0, 390);
+    box($("#a"), 14, 376);
+    box(bubble(), 14, 356);
+    Object.defineProperty(bubble(), "offsetWidth", { value: 342 });
+    const stop = installSwipeReply();
+    const touch = (type: string, x: number) => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "touches", { value: [{ clientX: x, clientY: 20 }] });
+      bubble().dispatchEvent(e);
+    };
+    for (const dx of [80, -80]) {
+      touch("touchstart", 100);
+      touch("touchmove", 100 + Math.sign(dx) * 12);
+      // Unclamped, the arrow would start off the screen on the way right.
+      if (dx > 0) expect(arrow()!.style.left).toBe("-12px");
+      touch("touchmove", 100 + dx);
+      expect(pulled()).toBe(swipeOffset(dx));
+      expect(Number.parseFloat(arrow()!.style.left)).toBeGreaterThanOrEqual(-12);
+      expect(Number.parseFloat(arrow()!.style.left)).toBeLessThanOrEqual(344);
+      touch("touchend", 100 + dx);
+      later(400);
+    }
+    expect(replies).toEqual(["a", "a"]);
+    stop();
   });
 });
 
