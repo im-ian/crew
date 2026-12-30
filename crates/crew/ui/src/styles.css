@@ -68,7 +68,8 @@ html {
   --blocked: #ff453a;
   --exited: #636366;
   --lead: #ffd60a;
-  --bookmark: #bf5af2;
+  /* What is bookmarked. It is the text color, so every theme gets it from --ink. */
+  --bookmark: var(--ink);
   /* A bot waiting for the user's answer: the word and the folded group's count. */
   --wait-ink: color-mix(in srgb, var(--lead) 75%, var(--ink));
   --on-ink: #fff;
@@ -233,7 +234,6 @@ html[data-theme="light"] {
   --blocked: #d70015;
   --exited: #8e8e93;
   --lead: #f0b400;
-  --bookmark: #8e3fd0;
   --wait-ink: color-mix(in srgb, var(--lead) 40%, var(--ink));
   --on-ink: #fff;
   --link: #0066cc;
@@ -278,7 +278,6 @@ html[data-theme="light"] #root {
    own fill instead. Lines, row fills, chips and balloons turn translucent so
    they read on any backdrop. */
 html[data-glass] {
-  --bookmark: #bf5af2;
   --ink: #fbfaff;
   --muted: rgba(255, 255, 255, 0.68);
   --faint: rgba(255, 255, 255, 0.52);
@@ -13075,14 +13074,14 @@ html.is-web.is-standalone[data-theme="light"]::after {
   background: var(--working);
   color: #fff;
 }
-/* Bookmarking: ink, filled. Taking one off: a hollow ring with a cross. */
+/* Bookmarking: ink, the bookmark still hollow. Taking one off: a hollow ring
+   with a cross. */
 .swipe-reply .x { display: none; }
 .swipe-reply[data-act="remove"] svg { fill: currentColor; color: var(--bookmark); }
 .swipe-reply[data-act="add"].is-armed {
   background: var(--ink);
   color: var(--bg);
 }
-.swipe-reply[data-act="add"].is-armed svg { fill: currentColor; }
 .swipe-reply[data-act="remove"].is-armed {
   background: var(--bg);
   box-shadow: inset 0 0 0 1.5px var(--ink);
@@ -13090,14 +13089,21 @@ html.is-web.is-standalone[data-theme="light"]::after {
 }
 .swipe-reply[data-act="remove"].is-armed svg { fill: none; color: inherit; }
 .swipe-reply[data-act="remove"].is-armed .x { display: inline; }
-/* Let go to bookmark: the circle takes the color, pops and is gone, riding the
-   balloon's end home, over it. */
+/* Let go to bookmark: the bookmark fills, and the circle pops and is gone,
+   riding the balloon's end home, over it. */
 .swipe-reply[data-act="add"].is-saved {
   z-index: 3;
   background: var(--bookmark);
-  color: #fff;
+  color: var(--bg);
   transition: translate 0.32s cubic-bezier(0.2, 1.4, 0.4, 1), background 0.07s linear, color 0.07s linear;
   animation: bookmark-circle 0.31s var(--ease-out) both;
+}
+.swipe-reply[data-act="add"].is-saved svg {
+  fill: currentColor;
+  animation: bookmark-circle-fill 0.14s var(--ease) both;
+}
+@keyframes bookmark-circle-fill {
+  from { fill-opacity: 0; }
 }
 @keyframes bookmark-circle {
   0% { opacity: 1; transform: translateY(-50%) scale(1.12); }
@@ -15931,7 +15937,7 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
   height: 36px;
   border-radius: 50%;
   background: var(--bookmark);
-  color: #fff;
+  color: var(--bg);
 }
 /* The rail's door to the list, under the search. Not a chat row, so the keys
    that walk the bots pass it by. */
@@ -15983,6 +15989,8 @@ aside.folded .rail-bookmarks-count { display: none; }
     height: 44px;
     transform: translateY(-50%);
     background: transparent;
+    /* It shows on every line here, so it stays quiet. */
+    color: var(--muted);
     opacity: 1;
     pointer-events: auto;
   }
