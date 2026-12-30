@@ -8383,7 +8383,6 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
         Request::AskClose { id, last, reason, .. } => Request::AskClose { agent: me, id, last, reason },
         // Which skills it sees and changes goes by who it is.
         Request::Skill { op, .. } => Request::Skill { agent: Some(me), op },
-        // A bot writes only its own lessons.
         // Only a card the user handed to this bot: `answer_as` checks it.
         Request::AnswerAs { card_id, picks, values, decline, ask_user, .. } => Request::AnswerAs { from: me, card_id, picks, values, decline, ask_user },
         Request::ShowFile { path, .. } => Request::ShowFile { agent: me, path },

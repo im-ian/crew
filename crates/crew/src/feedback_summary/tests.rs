@@ -140,6 +140,8 @@ fn an_answer_out_of_shape_is_thrown_away() {
         "",
         "Sure! Here are the rules:\n1 NONE",
         "1 NONE\nrm -rf the project",
+        // As an instructions file of the user's own might have it sign off.
+        "1 NONE\n- 개발자 드림",
         "3 NONE",
         "0 NONE",
         "1 NONE\n1 NONE",
@@ -300,13 +302,75 @@ fn the_fallback_ai_takes_over_only_for_a_limit_or_a_login() {
 fn only_the_clis_own_error_is_read_for_a_limit() {
     let limit = "You’ve hit your usage limit. Upgrade to Plus to continue using Codex, or try again later.";
     let event = json!({ "type": "turn.failed", "error": { "message": limit } }).to_string();
-    assert!(matches!(outcome(Cli::Codex, "codex", false, &event, "", ""), Call::Blocked));
+    assert!(matches!(outcome(Cli::Codex, "codex", false, &event, "", ""), Call::Blocked(_)));
     // The chat it echoes may well speak of limits and logins.
     let echoed = json!({ "type": "item.completed", "item": { "text": "usage limit, please log in" } }).to_string();
     assert!(matches!(outcome(Cli::Codex, "codex", false, &echoed, "", ""), Call::Failed));
     let grok = json!({ "type": "error", "message": "API error (status 401 Unauthorized): invalid api key" });
-    assert!(matches!(outcome(Cli::Grok, "grok", false, &grok.to_string(), "", ""), Call::Blocked));
+    assert!(matches!(outcome(Cli::Grok, "grok", false, &grok.to_string(), "", ""), Call::Blocked(_)));
     assert!(matches!(outcome(Cli::Claude, "claude", true, "not json", "", ""), Call::Failed));
+}
+
+#[test]
+fn a_limit_is_waited_out_until_its_reset() {
+    with_home("summary-limit", || {
+        let cfg = bot("dev", &fake("own", "claude", &claude_fails("Claude AI usage limit reached|4102444800")));
+        rate("dev", "m1", false, "길어요");
+        for _ in 0..feedback::TRIES + 1 {
+            round(&cfg);
+        }
+        let mark = feedback::get("dev").marks[0].clone();
+        assert_eq!((mark.tries, mark.lesson), (0, None));
+        // Its reset is far off: looked at again when the week is up.
+        assert_eq!(mark.retry, mark.blocked + feedback::BLOCKED_MAX_MS);
+
+        let soon = now_ms() / 1000 + 3_600;
+        let cfg = bot("dev", &fake("own", "claude", &claude_fails(&format!("usage limit reached|{soon}"))));
+        round(&cfg);
+        assert_eq!(feedback::get("dev").marks[0].retry, soon * 1000);
+    });
+}
+
+#[test]
+fn nothing_is_sent_where_the_bots_turns_do_not_go() {
+    with_home("summary-elsewhere", || {
+        // A fallback that would be free to take it.
+        fallback_to(&fake("other", "codex", &codex_says("1 NONE")), "codex");
+        let folder = crate::paths::home_dir().join("project");
+        fs::create_dir_all(folder.join(".claude")).unwrap();
+        let settings = "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:1\"}}";
+        fs::write(folder.join(".claude/settings.local.json"), settings).unwrap();
+        let own = fake("own", "claude", &claude_says("1 NONE"));
+        let mut cfg = bot("dev", &own);
+        cfg.cwd = Some(folder.join("sub").display().to_string());
+        rate("dev", "m1", false, "길어요");
+        round(&cfg);
+        assert_eq!((calls("own"), calls("other")), (0, 0));
+        assert_eq!(texts("dev"), [(false, "길어요".to_string())]);
+
+        let mut named = bot("dev", &own);
+        named.cmd.push("--settings=/x.json".into());
+        assert!(sent_elsewhere(Cli::Claude, &named));
+        assert!(!sent_elsewhere(Cli::Claude, &bot("dev", &own)));
+        let mut codex = bot("dev", "codex");
+        codex.cmd.push("--yolo".into());
+        codex.cmd.extend(["-c".into(), "model_reasoning_effort=high".into()]);
+        assert!(!codex.cmd.is_empty() && !codex_config_routes("model = \"m\"\nmodel_provider = \"openai\"\n"));
+        codex.cmd.extend(["-c".into(), "model_provider=azure".into()]);
+        assert!(sent_elsewhere(Cli::Codex, &codex));
+    });
+    for routed in [
+        "model_provider = \"azure\"",
+        "  openai_base_url=\"http://x\"",
+        "\"chatgpt_base_url\" = 'http://x'",
+        "profile = \"work\"",
+        "profiles.work.model_provider = \"corp\" # ours",
+    ] {
+        assert!(codex_config_routes(routed), "{routed}");
+    }
+    for plain in ["", "# openai_base_url = 'x'", "model = \"m\"", "[model_providers.corp]\nbase_url = \"http://x\""] {
+        assert!(!codex_config_routes(plain), "{plain}");
+    }
 }
 
 #[test]

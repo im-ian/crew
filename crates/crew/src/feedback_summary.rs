@@ -6,7 +6,9 @@
 //! What a call is sent is conversation text, so it goes only where the bot's
 //! own turns go: its CLI, or an AI on the fallback list when that one is out
 //! of its limit or logged out. A CLI whose tools cannot all be turned off
-//! (agy and the rest) is not called; see `feedback::give_up`.
+//! (agy and the rest) is not called; see `feedback::give_up`. Nor is one
+//! whose turns the user's setup sends to a server this call would not (see
+//! `sent_elsewhere`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -68,7 +70,8 @@ fn cli_of(cfg: &AgentConfig) -> Option<Cli> {
 enum Call {
     Answer(String),
     /// Out of its limit, or its login or key is refused: another AI may do.
-    Blocked,
+    /// With when that ends, in milliseconds, if it says.
+    Blocked(Option<i64>),
     /// It can't be run here at all.
     Unusable,
     Failed,
@@ -151,7 +154,8 @@ fn summarize(agent: &str, cfg: &AgentConfig, marks: &[Mark], limit: Duration) {
     let kept = match result {
         Call::Answer(text) => apply(agent, marks, &lines, &text),
         Call::Unusable => marks.iter().try_for_each(|m| feedback::give_up(agent, m)),
-        Call::Blocked | Call::Failed => marks.iter().try_for_each(|m| feedback::failed(agent, m, now_ms())),
+        Call::Blocked(until) => marks.iter().try_for_each(|m| feedback::blocked(agent, m, now_ms(), until)),
+        Call::Failed => marks.iter().try_for_each(|m| feedback::failed(agent, m, now_ms())),
     };
     if let Err(err) = kept {
         eprintln!("[crew] feedback: {agent}: {err}");
@@ -162,34 +166,120 @@ fn summarize(agent: &str, cfg: &AgentConfig, marks: &[Mark], limit: Duration) {
 /// The bot's own CLI, and when that one is out of its limit or logged out,
 /// the AIs on the fallback list, in its order.
 fn call_with_fallback(agent: &str, cfg: &AgentConfig, instructions: &str, data: &str, limit: Duration) -> Call {
-    let mut result = if fallback::limited(&cfg.own_slot()).is_some() {
-        Call::Blocked
+    let mut result = if let Some(out) = fallback::limited(&cfg.own_slot()) {
+        Call::Blocked(reset_ms(out))
+    } else if cli_of(cfg).is_some_and(|cli| sent_elsewhere(cli, cfg)) {
+        // Neither a limit nor a login: no other AI is to have it either.
+        return Call::Unusable;
     } else {
         let key = fallback::own_key_env(cfg);
         if cfg.key_name().is_some() && key.is_none() {
-            Call::Blocked
+            Call::Blocked(None)
         } else {
             call(cfg, key, instructions, data, limit)
         }
     };
-    if !matches!(result, Call::Blocked | Call::Unusable) {
+    if !matches!(result, Call::Blocked(_) | Call::Unusable) {
         return result;
     }
     for (candidate, other) in fallback::candidates_for(cfg) {
-        if cli_of(&other).is_none() {
+        if !cli_of(&other).is_some_and(|cli| !sent_elsewhere(cli, &other)) {
             continue;
         }
-        if fallback::limited(&fallback::slot_of(&candidate, &other)).is_some() {
-            result = Call::Blocked;
-            continue;
-        }
-        match call(&other, fallback::key_env(&candidate, agent), instructions, data, limit) {
-            Call::Unusable => {}
-            Call::Blocked => result = Call::Blocked,
-            done => return done,
-        }
+        let next = match fallback::limited(&fallback::slot_of(&candidate, &other)) {
+            Some(out) => Call::Blocked(reset_ms(out)),
+            None => call(&other, fallback::key_env(&candidate, agent), instructions, data, limit),
+        };
+        result = match (result, next) {
+            (result, Call::Unusable) => result,
+            (Call::Blocked(a), Call::Blocked(b)) => Call::Blocked(sooner(a, b)),
+            (_, Call::Blocked(until)) => Call::Blocked(until),
+            (_, done) => return done,
+        };
     }
     result
+}
+
+/// When a noted limit ends, unless that is a guess.
+fn reset_ms(limit: fallback::Limit) -> Option<i64> {
+    limit.known.then(|| limit.until.saturating_mul(1000))
+}
+
+/// When the first of two blocked AIs may answer again.
+fn sooner(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    let unsaid = now_ms() + feedback::BLOCKED_AGAIN_MS;
+    (a.is_some() || b.is_some()).then(|| a.unwrap_or(unsaid).min(b.unwrap_or(unsaid)))
+}
+
+/// Whether the user's setup sends this AI's turns to a server that a call
+/// made here would not go to, since the call leaves that setting out.
+fn sent_elsewhere(cli: Cli, cfg: &AgentConfig) -> bool {
+    let args = &cfg.cmd[cfg.cmd.len().min(1)..];
+    let flagged = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.split('=').next().unwrap_or("")));
+    let home = |var: &str, dir: &str| match std::env::var_os(var).filter(|v| !v.is_empty()) {
+        Some(set) => PathBuf::from(set),
+        None => crate::paths::expand_tilde("~").join(dir),
+    };
+    let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+    match cli {
+        // The call reads the user's settings, but runs in a folder of its
+        // own: not the bot folder's settings, nor a file its command names.
+        Cli::Claude => {
+            let routes = |file: PathBuf| {
+                let text = read(file);
+                ["BASE_URL", "CLAUDE_CODE_USE_", "_PROXY"].iter().any(|mark| text.contains(mark))
+            };
+            let user = crate::paths::expand_tilde("~");
+            flagged(&["--settings"])
+                || folders(cfg).iter().any(|dir| {
+                    routes(dir.join(".claude/settings.json")) || routes(dir.join(".claude/settings.local.json"))
+                })
+                // A bot working in the home folder reads this as its folder's.
+                || (crate::config::Config::default_cwd(cfg) == user && routes(user.join(".claude/settings.local.json")))
+        }
+        // The call leaves config.toml out. A folder's config can't name a server.
+        Cli::Codex => {
+            flagged(&["-p", "--profile", "--oss", "--local-provider"])
+                || args.iter().any(|a| a.contains("model_provider") || a.contains("base_url") || a.contains("profile="))
+                || codex_config_routes(&read(home("CODEX_HOME", ".codex").join("config.toml")))
+        }
+        // The call has a grok home of its own. A folder's config can't name a server.
+        Cli::Grok => ["config.toml", "managed_config.toml", "requirements.toml"].iter().any(|file| {
+            read(home("GROK_HOME", ".grok").join(file))
+                .lines()
+                .map(str::trim)
+                .any(|line| !line.starts_with('#') && (line.contains("base_url") || line.contains("models_list_url")))
+        }),
+    }
+}
+
+/// The folders whose claude settings the bot's turns read: its own and those
+/// above it, short of the user's home, and its worktree.
+fn folders(cfg: &AgentConfig) -> Vec<PathBuf> {
+    let base = crate::config::Config::default_cwd(cfg);
+    let user = crate::paths::expand_tilde("~");
+    let mut dirs: Vec<PathBuf> = base.ancestors().take_while(|dir| *dir != user).map(Path::to_path_buf).collect();
+    dirs.extend(crate::worktree::made_for(&cfg.id, &base));
+    dirs
+}
+
+/// Whether codex's config.toml names a server or a provider of its own.
+fn codex_config_routes(toml: &str) -> bool {
+    toml.lines().any(|line| {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            return false;
+        };
+        let bare = |text: &str| text.trim().trim_matches(['"', '\'']).to_string();
+        let key = key.trim();
+        if key.starts_with('#') {
+            return false;
+        }
+        match bare(key.rsplit('.').next().unwrap_or(key)).as_str() {
+            "openai_base_url" | "chatgpt_base_url" | "profile" => true,
+            "model_provider" => bare(value.split('#').next().unwrap_or("")) != "openai",
+            _ => false,
+        }
+    })
 }
 
 fn instructions() -> String {
@@ -489,7 +579,12 @@ fn run(cli: Cli, program: &str, key: Key, instructions: &str, data: &str, limit:
     let mut cmd = Command::new(path);
     cmd.args(lead);
     match cli {
-        Cli::Claude => claude_args(&mut cmd, instructions),
+        Cli::Claude => {
+            claude_args(&mut cmd, instructions);
+            // Only the model request: no telemetry to a server the user's
+            // own settings may have turned away from.
+            cmd.env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+        }
         Cli::Codex => codex_args(&mut cmd, dir),
         Cli::Grok => grok_args(&mut cmd, dir, instructions),
     }
@@ -566,12 +661,13 @@ fn outcome(cli: Cli, program: &str, success: bool, stdout: &str, stderr: &str, a
     }
     let error = format!("{error}\n{}", if success { "" } else { stderr });
     let name = crate::paths::program_stem(program);
-    if fallback::is_limit_error(&error)
-        || fallback::is_key_error(&error)
+    if fallback::is_limit_error(&error) {
+        Call::Blocked(fallback::reset_in_error(&error, now_ms() / 1000).map(|at| at.saturating_mul(1000)))
+    } else if fallback::is_key_error(&error)
         || fallback::is_balance_error(&error)
         || crate::login::is_auth_error(&name, &error)
     {
-        Call::Blocked
+        Call::Blocked(None)
     } else {
         Call::Failed
     }

@@ -45,6 +45,10 @@ pub const WAIT_MS: i64 = 60_000;
 pub const TRIES: u8 = 3;
 /// The wait after the first and the second failed call.
 const BACKOFF_MS: [i64; 2] = [5 * 60_000, 60 * 60_000];
+/// The wait when no AI could take a call and none says when it will.
+pub const BLOCKED_AGAIN_MS: i64 = 6 * 3_600_000;
+/// How long a mark is waited on while no AI can take a call for it.
+pub const BLOCKED_MAX_MS: i64 = 7 * 86_400_000;
 /// Most marks in one call.
 pub const CALL_MARKS: usize = 5;
 /// Most lines shown with them, to say one of them already says it.
@@ -85,6 +89,9 @@ pub struct Mark {
     /// No call before this, in milliseconds.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub retry: i64,
+    /// When no AI could first take a call for it, in milliseconds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blocked: i64,
     /// The reply is not in this bot's chat, as on a copy made without the
     /// chat, so there is nothing to go to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -419,6 +426,7 @@ pub fn rate(
                             m.changed = now_ms();
                             m.tries = 0;
                             m.retry = 0;
+                            m.blocked = 0;
                         }
                         m.up = up;
                         m.reason = reason;
@@ -544,6 +552,22 @@ pub fn give_up(agent: &str, was: &Mark) -> Result<(), String> {
         Some(text) => lesson(agent, was, Taught::New { keep: false, text: &text }),
         None => nothing(agent, was),
     }
+}
+
+/// No AI could take the call: out of its limit, or its login or key is
+/// refused. That is no failed try. It waits for `until` when that is known,
+/// and is given up on only after `BLOCKED_MAX_MS` of it.
+pub fn blocked(agent: &str, was: &Mark, now: i64, until: Option<i64>) -> Result<(), String> {
+    if was.blocked != 0 && now - was.blocked >= BLOCKED_MAX_MS {
+        return give_up(agent, was);
+    }
+    let since = if was.blocked == 0 { now } else { was.blocked };
+    let next = until.filter(|&at| at > now).unwrap_or(now + BLOCKED_AGAIN_MS);
+    settle_mark(agent, was, |mine, at| {
+        mine.marks[at].blocked = since;
+        mine.marks[at].retry = next.min(since + BLOCKED_MAX_MS);
+        Ok(())
+    })
 }
 
 /// A call for this mark failed: it is tried again later, and given up on
@@ -1020,6 +1044,37 @@ mod tests {
             assert_eq!(read_texts(), ["결론부터 말해 주세요"]);
             assert_eq!(line_of("m2"), None, "an up stays in the list only");
             assert_eq!(line_of("m3"), None, "so does a down with no reason");
+        });
+    }
+
+    #[test]
+    fn a_limit_or_a_login_is_waited_out_without_using_up_tries() {
+        with_home("feedback-blocked", || {
+            down("m1", "결론부터 말해 주세요");
+            let now = now_ms() + WAIT_MS + 1;
+            // Nothing says when: a long wait, over and over.
+            for _ in 0..TRIES + 2 {
+                blocked("dev", &mark("m1"), now, None).unwrap();
+            }
+            assert_eq!((mark("m1").tries, mark("m1").blocked), (0, now));
+            assert!(due(now + BLOCKED_AGAIN_MS - 1).is_empty());
+            assert_eq!(due(now + BLOCKED_AGAIN_MS).len(), 1);
+            // A known reset is waited for, though never past the cap.
+            blocked("dev", &mark("m1"), now, Some(now + 2 * 86_400_000)).unwrap();
+            assert_eq!(mark("m1").retry, now + 2 * 86_400_000);
+            blocked("dev", &mark("m1"), now, Some(i64::MAX)).unwrap();
+            assert_eq!(mark("m1").retry, now + BLOCKED_MAX_MS);
+            blocked("dev", &mark("m1"), now + BLOCKED_MAX_MS - 1, None).unwrap();
+            assert!(read_texts().is_empty());
+            // A week of it, and the reason is the line.
+            blocked("dev", &mark("m1"), now + BLOCKED_MAX_MS, None).unwrap();
+            assert_eq!(read_texts(), ["결론부터 말해 주세요"]);
+            assert!(due(i64::MAX).is_empty());
+            // A new reason starts the week over.
+            down("m2", "");
+            blocked("dev", &mark("m2"), now, None).unwrap();
+            down("m2", "길어요");
+            assert_eq!((mark("m2").blocked, mark("m2").retry), (0, 0));
         });
     }
 
