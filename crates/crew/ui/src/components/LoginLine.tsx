@@ -82,6 +82,12 @@ export function loginUrl(text: string): string | null {
 }
 
 /**
+ * How many times a login was asked for, by bot. A window given up while its
+ * login was starting stops it once it has started, unless one opened since.
+ */
+const asks = new Map<string, number>();
+
+/**
  * The login running in Crew's pty: its screen, and keys to type into it. The
  * screen is drawn as it comes and kept nowhere. The browser is the way most
  * CLIs sign in, so its button is the main one; the keys stay for a code to
@@ -95,15 +101,25 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
   const [error, setError] = useState<string | null>(null);
   const [typed, setTyped] = useState("");
   const started = useRef(false);
+  const givenUp = useRef(false);
+  // A login that is done without ever running was not needed: signed in already.
+  const [ran, setRan] = useState(false);
   const box = useRef<HTMLPreElement>(null);
   const atEnd = useRef(true);
   const inputId = useId();
 
   const begin = useCallback(async () => {
+    const ask = (asks.get(agent) ?? 0) + 1;
+    asks.set(agent, ask);
     setStarting(true);
+    setRan(false);
     setError(null);
     try {
       await api.loginStart(agent);
+      if (givenUp.current) {
+        if (asks.get(agent) === ask) await api.loginCancel(agent);
+        return;
+      }
       setScreen(await api.loginScreen(agent));
     } catch (err) {
       setError(String(err));
@@ -147,10 +163,14 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
   const last = screen?.state ?? "none";
   const state = starting ? "none" : last === "none" && error ? "failed" : last;
   useEffect(() => {
+    if (state === "running") setRan(true);
+  }, [state]);
+  const already = state === "done" && !ran;
+  useEffect(() => {
     if (state !== "done") return;
-    const id = window.setTimeout(onClose, 1200);
+    const id = window.setTimeout(onClose, already ? 2400 : 1200);
     return () => window.clearTimeout(id);
-  }, [state, onClose]);
+  }, [state, already, onClose]);
 
   const text = starting ? "" : (screen?.text ?? "").trimEnd();
   // What the CLI asks is its last line: follow it, unless the user scrolled up.
@@ -161,12 +181,22 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
   const send = (data: string) => {
     void api.loginInput(agent, data).catch((err) => setError(String(err)));
   };
+  const cancel = () => {
+    if (state === "running") {
+      void api.loginCancel(agent).catch((err) => setError(String(err)));
+      return;
+    }
+    // Not running yet: nothing to show for it, so the window goes at once.
+    givenUp.current = true;
+    if (!starting) void api.loginCancel(agent).catch(() => {});
+    onClose();
+  };
   const running = state === "running";
   const waiting = running || state === "none";
   const url = running ? loginUrl(text) : null;
   const status =
     state === "done"
-      ? t("login.done")
+      ? t(already ? "login.already" : "login.done")
       : state === "failed"
         ? t("login.failed")
         : state === "cancelled"
@@ -212,7 +242,7 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
         ) : (
           <div className="login-screen is-empty">
             {waiting ? <LoaderCircle className="spin" size={16} /> : null}
-            <span>{waiting ? t("login.loading") : t("login.noScreen")}</span>
+            <span>{t(waiting ? "login.loading" : state === "done" ? "login.resend" : "login.noScreen")}</span>
           </div>
         )}
         {error ? <p className="login-error">{error}</p> : null}
@@ -254,7 +284,7 @@ export function LoginDialog({ agent, onClose }: { agent: string; onClose: () => 
         </form>
         <div className="actions spread">
           {waiting ? (
-            <button type="button" className="ghost" disabled={!running} onClick={() => void api.loginCancel(agent)}>
+            <button type="button" className="ghost" onClick={cancel}>
               {t("login.cancel")}
             </button>
           ) : (

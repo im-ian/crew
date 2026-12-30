@@ -14,10 +14,12 @@ vi.mock("../LocaleContext", () => {
 });
 
 const calls: { cmd: string; args: unknown }[] = [];
+let starting: Promise<void> | null = null;
 let screen = { cli: "claude", text: "", state: "running" };
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: unknown) => {
     calls.push({ cmd, args });
+    if (cmd === "login_start") await starting;
     return cmd === "login_screen" ? screen : null;
   }),
   convertFileSrc: (path: string) => path,
@@ -40,6 +42,7 @@ afterEach(() => {
   host?.remove();
   document.body.innerHTML = "";
   calls.length = 0;
+  starting = null;
 });
 
 describe("LoginLine", () => {
@@ -122,6 +125,52 @@ describe("LoginLine", () => {
     });
     expect(document.querySelector(".login-dialog")).toBeNull();
     expect(calls.some((c) => c.cmd === "login_cancel")).toBe(false);
+  });
+});
+
+describe("cancelling before the login runs", () => {
+  const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+  const press = (label: string) =>
+    act(async () => {
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!.click();
+    });
+  const cancels = () => calls.filter((c) => c.cmd === "login_cancel").length;
+
+  it("closes at once, and stops the login once it has started", async () => {
+    let go = () => {};
+    starting = new Promise((r) => (go = r));
+    screen = { cli: "claude", text: "", state: "none" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await press("취소");
+    expect(document.querySelector(".login-dialog")).toBeNull();
+    expect(cancels()).toBe(0);
+    go();
+    await flush();
+    expect(cancels()).toBe(1);
+  });
+
+  it("leaves the login of a window opened since", async () => {
+    let go = () => {};
+    starting = new Promise((r) => (go = r));
+    screen = { cli: "claude", text: "", state: "none" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await press("취소");
+    await press("로그인");
+    go();
+    await flush();
+    expect(document.querySelector(".login-dialog")).not.toBeNull();
+    expect(cancels()).toBe(0);
+  });
+
+  it("says so when the CLI was signed in already", async () => {
+    screen = { cli: "claude", text: "", state: "done" };
+    mount(<LoginLine agent="bot-1" text="x" done={false} id="r1" />);
+    await press("로그인");
+    await flush();
+    expect(document.querySelector(".login-hint")?.textContent).toBe("이미 로그인되어 있어요.");
+    expect(document.querySelector(".login-screen.is-empty")?.textContent).toBe("멈춘 메시지를 다시 보낼게요.");
   });
 });
 
