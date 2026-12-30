@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { REPLY_PX, SWIPE_MAX } from "./swipeReply";
-import { installWheelSwipe, SCROLL_PHASE_EVENT, STUCK_MS, IDLE_MS, type ScrollNotice } from "./wheelSwipe";
+import { installWheelSwipe, swipeThread, SCROLL_PHASE_EVENT, STUCK_MS, IDLE_MS, type ScrollNotice } from "./wheelSwipe";
 
 /** A push of two fingers: [deltaX, deltaY] per wheel, as a trackpad sends them. Negative x: fingers moving right. */
 type Steps = [number, number][];
@@ -52,6 +52,7 @@ function push(steps: Steps, on: Element = bubble(), extra: WheelEventInit = {}) 
 beforeEach(() => {
   vi.useFakeTimers();
   document.body.innerHTML = `<div class="thread">${row("a")}${row("b")}<div class="bubble-row" id="plain"><div class="bubble">no reply</div></div></div>`;
+  swipeThread($(".thread"));
   replies = [];
   document.addEventListener("click", note);
 });
@@ -467,5 +468,71 @@ describe("guessing from the wheel alone (Windows, a browser)", () => {
       later(IDLE_MS + 10);
     }
     expect(replies).toEqual([]);
+  });
+});
+
+describe("where the balloon stops", () => {
+  const box = (el: Element, left: number, right: number, top = 0, bottom = 40) => {
+    el.getBoundingClientRect = () => ({ left, right, top, bottom, width: right - left, height: bottom - top }) as DOMRect;
+  };
+
+  // A bot's row: its face, then its words ten pixels on.
+  const beside = (faceTop: number) => {
+    document.body.innerHTML = `<div class="thread"><div class="row them"><div class="avatar msg-avatar"></div><div class="channel-msg">${row("a")}</div></div></div>`;
+    swipeThread($(".thread"));
+    box($(".thread"), 0, 500);
+    box($(".avatar"), 20, 52, faceTop, faceTop + 32);
+    box(bubble(), 62, 400);
+    off = installWheelSwipe({ phases: true });
+    say("begin");
+    push(LEFT);
+  };
+
+  it("short of the bot's face beside it, the arrow still out", () => {
+    beside(0);
+    expect(pulled()).toBe(-9);
+    expect(arrow()).not.toBeNull();
+    say("end");
+    later(60);
+    expect(replies).toEqual(["a"]);
+  });
+
+  it("at the chat's edge when the face is above or below it", () => {
+    beside(200);
+    expect(pulled()).toBe(-61);
+    say("cancel");
+  });
+});
+
+describe("who may stop a wheel", () => {
+  it("is a chat column, and nothing on the document", () => {
+    const added = vi.spyOn(document, "addEventListener");
+    off = installWheelSwipe({ phases: true });
+    const wheels = added.mock.calls.filter(([type]) => type === "wheel");
+    expect(wheels.map(([, , options]) => options)).toEqual([{ capture: true, passive: true }]);
+    added.mockRestore();
+  });
+
+  it("is every chat column there is, one made later too", () => {
+    off = installWheelSwipe({ phases: true });
+    document.body.insertAdjacentHTML("beforeend", `<div class="thread peek-thread" id="side">${row("c")}</div>`);
+    const stop = swipeThread($("#side"));
+    say("begin");
+    expect(push(RIGHT, bubble("c"))).toContain(true);
+    say("end");
+    later(60);
+    expect(replies).toEqual(["c"]);
+    stop();
+    say("begin");
+    expect(push(RIGHT, bubble("c"))).not.toContain(true);
+    say("cancel");
+  });
+
+  // A column that forgot would scroll up and down under its own swipe.
+  it("is taken by every component that draws one", () => {
+    const sources = import.meta.glob<string>("./components/*.tsx", { query: "?raw", import: "default", eager: true });
+    const drawing = Object.entries(sources).filter(([path, text]) => !path.includes(".test.") && /className="thread[ "]/.test(text));
+    expect(drawing.map(([path]) => path).sort()).toEqual(["./components/ChatThread.tsx", "./components/PeekRoom.tsx"]);
+    for (const [, text] of drawing) expect(text).toContain("useSwipeThread(");
   });
 });

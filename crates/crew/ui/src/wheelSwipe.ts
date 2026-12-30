@@ -1,3 +1,4 @@
+import { useCallback, type RefObject } from "react";
 import {
   keepsSideways,
   replyRow,
@@ -275,9 +276,42 @@ function notched(e: WheelEvent): boolean {
   return legacy !== 0 && legacy % 120 === 0;
 }
 
+/** The wheels a swipe takes. A chat column stops these from scrolling it. */
+const claimed = new WeakSet<Event>();
+const hold = (e: Event) => {
+  if (claimed.has(e)) e.preventDefault();
+};
+
 /**
- * Swipe to reply from a trackpad, one listener for the whole page. `phases`:
- * the app reports the fingers (macOS).
+ * A browser waits for the page before it scrolls wherever a listener may stop
+ * the wheel. Only chat columns have one, so the rest of the app scrolls
+ * without waiting. Every `.thread` takes this.
+ */
+export function swipeThread(thread: HTMLElement): () => void {
+  thread.addEventListener("wheel", hold, { passive: false });
+  return () => thread.removeEventListener("wheel", hold);
+}
+
+/** The ref of a chat column: keeps `ref` and holds its scroll for a swipe. */
+export function useSwipeThread<T extends HTMLElement>(ref: RefObject<T | null>) {
+  return useCallback(
+    (thread: T | null) => {
+      if (!thread) return;
+      ref.current = thread;
+      const off = swipeThread(thread);
+      return () => {
+        off();
+        ref.current = null;
+      };
+    },
+    [ref],
+  );
+}
+
+/**
+ * Swipe to reply from a trackpad. One listener hears every wheel, so a gesture
+ * is judged from its first one wherever it starts, and stops none of them;
+ * that is left to `swipeThread`. `phases`: the app reports the fingers (macOS).
  */
 export function installWheelSwipe({ phases }: { phases: boolean }, doc: Document = document): () => void {
   const surface: SwipeSurface = (target) => {
@@ -308,7 +342,7 @@ export function installWheelSwipe({ phases }: { phases: boolean }, doc: Document
       held = null;
       return;
     }
-    if (e.cancelable) e.preventDefault();
+    if (e.cancelable) claimed.add(e);
     else {
       const thread = e.target instanceof Element ? e.target.closest(".thread") : null;
       if (thread && held?.thread === thread) thread.scrollTop = held.top;
@@ -328,7 +362,8 @@ export function installWheelSwipe({ phases }: { phases: boolean }, doc: Document
     swipe.cancel();
   };
 
-  doc.addEventListener("wheel", onWheel, { passive: false });
+  // Capture: ahead of the chat column's own listener.
+  doc.addEventListener("wheel", onWheel, { capture: true, passive: true });
   window.addEventListener(SCROLL_PHASE_EVENT, onNotice);
   doc.addEventListener("pointerdown", onDown, true);
   doc.addEventListener("pointerup", onUp, true);
@@ -340,7 +375,7 @@ export function installWheelSwipe({ phases }: { phases: boolean }, doc: Document
   doc.addEventListener("visibilitychange", onGone);
   return () => {
     swipe.cancel();
-    doc.removeEventListener("wheel", onWheel);
+    doc.removeEventListener("wheel", onWheel, true);
     window.removeEventListener(SCROLL_PHASE_EVENT, onNotice);
     doc.removeEventListener("pointerdown", onDown, true);
     doc.removeEventListener("pointerup", onUp, true);

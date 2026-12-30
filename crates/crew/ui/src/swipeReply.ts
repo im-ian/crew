@@ -91,12 +91,15 @@ export type Pull = {
 /** What a row's last pull still has to tidy, dropped when a new one takes it. */
 const tidying = new WeakMap<HTMLElement, number>();
 
-/** How far the balloon can go each way and stay inside the chat. */
+/** How far the balloon can go each way: to the chat's edges, or to the bot's face beside it. */
 function room(row: HTMLElement, bubble: HTMLElement): { left: number; right: number } {
   const clip = (row.closest(".thread") ?? row.ownerDocument.documentElement).getBoundingClientRect();
   if (!clip.width) return { left: SWIPE_MAX, right: SWIPE_MAX };
   const b = bubble.getBoundingClientRect();
-  return { left: Math.max(0, b.left - clip.left - 1), right: Math.max(0, clip.right - b.right - 1) };
+  const face = row.closest(".row")?.querySelector(":scope > .avatar")?.getBoundingClientRect();
+  // A face above or below this balloon is not in its way.
+  const edge = face && face.width && face.bottom > b.top && face.top < b.bottom ? face.right : clip.left;
+  return { left: Math.max(0, b.left - edge - 1), right: Math.max(0, clip.right - b.right - 1) };
 }
 
 /**
