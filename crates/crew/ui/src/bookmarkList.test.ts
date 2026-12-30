@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bookmarkDay, previewWords, shownBookmarks } from "./bookmarkList";
+import { bookmarkDay, bookmarkLines, previewWords, shownBookmarks } from "./bookmarkList";
 import type { AgentInfo, BookmarkItem } from "./types";
 
 const item = (agent: string, id: string, ts: number): BookmarkItem =>
@@ -22,6 +22,23 @@ describe("the bookmark list", () => {
     ];
     const agent = { ...bot("a"), bookmarked_parts: [{ id: "m", part: picture }] };
     expect(shownBookmarks(items, [agent]).map((i) => i.part)).toEqual([picture]);
+  });
+
+  it("puts the pictures of one message on one line", () => {
+    const shot = (id: string, path: string) => ({ ...item("a", id, 1), part: { kind: "image", path } as const });
+    const lines = bookmarkLines([
+      shot("m", "/1.png"),
+      { ...item("a", "m", 1), part: { kind: "card" } },
+      item("a", "m", 1),
+      shot("m", "/2.png"),
+      shot("n", "/1.png"),
+    ]);
+    expect(lines.map((l) => l.map((i) => i.part?.kind ?? "words"))).toEqual([
+      ["image", "image"],
+      ["card"],
+      ["words"],
+      ["image"],
+    ]);
   });
 
   it("takes the markdown marks off a preview, cut ones too", () => {

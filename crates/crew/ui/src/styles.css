@@ -15757,6 +15757,55 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
   border-radius: var(--radius-sm);
   background: var(--field);
 }
+/* A message's pictures: the line's button keeps their room and they lie over it. */
+.bm-row { --bm-shot: 56px; }
+.bm-album-room { height: var(--bm-shot); }
+.bm-album {
+  position: absolute;
+  bottom: var(--space-10);
+  left: calc(var(--space-8) + 32px + var(--space-12));
+  right: var(--space-8);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-md);
+  pointer-events: none;
+}
+.bm-album .bm-me { margin: 0; }
+.bm-album .bm-attach-name { margin-left: var(--space-4); }
+.bm-shot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--bm-shot);
+  height: var(--bm-shot);
+  flex-shrink: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--field);
+  color: var(--muted);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.bm-shot img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.bm-shot-more {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 55%);
+  color: #fff;
+  font-size: var(--text-md);
+  font-weight: calc(650 + var(--weight-shift, 0));
+}
 .bm-attach-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -15876,6 +15925,7 @@ aside.folded .rail-bookmarks-count { display: none; }
 /* A finger has no hover: the button is always there, beside the words. */
 @media (max-width: 640px), (hover: none) {
   .bm-open { padding-right: 52px; }
+  .bm-album { right: 52px; }
   .bm-remove {
     top: 50%;
     right: 0;
@@ -15896,5 +15946,6 @@ aside.folded .rail-bookmarks-count { display: none; }
   }
   .bm-search { width: 100%; --search-h: 44px; }
   .bm-search > input { font-size: 16px; }
+  .bm-row { --bm-shot: 48px; }
   .rail-bookmarks { height: 44px; }
 }

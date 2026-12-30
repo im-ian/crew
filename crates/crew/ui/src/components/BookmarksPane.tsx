@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { bookmarkDay, previewWords, type BookmarkDay, type BookmarkMemo } from "../bookmarkList";
+import { bookmarkDay, bookmarkLines, previewWords, type BookmarkDay, type BookmarkMemo } from "../bookmarkList";
 import { BotLabelProvider } from "../BotLabelContext";
 import { botLabel, botSearchText } from "../botLabel";
 import { listStamp, messageClockParts } from "../clock";
@@ -23,10 +23,13 @@ type Props = {
   remotes: RemoteInfo[];
   memo: BookmarkMemo;
   phone: boolean;
-  onOpen: (agent: string, id: string) => void;
+  onOpen: (agent: string, id: string, part?: BookmarkItem["part"]) => void;
   onRemove: (item: BookmarkItem) => void;
   onOpenRail?: () => void;
 };
+
+/** How many of a message's pictures a line draws. */
+const SHOTS = 4;
 
 const DAY_KEYS = {
   today: "archive.day.today",
@@ -63,12 +66,12 @@ export function BookmarksPane({
   // The row to focus once the one taken off has left.
   const focusAt = useRef<number | null>(null);
   const now = Date.now();
-  const list = items ?? [];
+  const list = bookmarkLines(items ?? []);
   const bots = new Map(agents.map((a) => [a.id, a]));
   const nameOf = (id: string) => bots.get(id)?.name || id;
   // A tab for each bot, in the order its newest line comes.
   const tabs = new Map<string, number>();
-  for (const item of list) tabs.set(item.agent, (tabs.get(item.agent) ?? 0) + 1);
+  for (const [item] of list) tabs.set(item.agent, (tabs.get(item.agent) ?? 0) + 1);
   const bot = picked && tabs.has(picked) ? picked : null;
   // A name two bots in the list share gets its group; hovering and a screen
   // reader get the group either way.
@@ -116,18 +119,21 @@ export function BookmarksPane({
   };
   const needle = query.trim().toLocaleLowerCase();
   const rows = list.filter(
-    (item) =>
-      (!bot || item.agent === bot) &&
+    (line) =>
+      (!bot || line[0].agent === bot) &&
       (!needle ||
-        [searchName(item.agent), fullName(item.agent), mentionText(previewWords(item.preview), agents, groups), item.name ?? ""].some((s) =>
-          s.toLocaleLowerCase().includes(needle),
-        )),
+        [
+          searchName(line[0].agent),
+          fullName(line[0].agent),
+          mentionText(previewWords(line[0].preview), agents, groups),
+          ...line.map((i) => i.name ?? ""),
+        ].some((s) => s.toLocaleLowerCase().includes(needle))),
   );
-  const days: { day: BookmarkDay; rows: BookmarkItem[] }[] = [];
-  for (const item of rows) {
-    const day = bookmarkDay(item.ts, now);
+  const days: { day: BookmarkDay; rows: BookmarkItem[][] }[] = [];
+  for (const line of rows) {
+    const day = bookmarkDay(line[0].ts, now);
     if (days[days.length - 1]?.day !== day) days.push({ day, rows: [] });
-    days[days.length - 1].rows.push(item);
+    days[days.length - 1].rows.push(line);
   }
 
   useLayoutEffect(() => {
@@ -185,17 +191,65 @@ export function BookmarksPane({
     return sameYear ? messageClockParts(ts, locale, now).day : listStamp(ts, locale, now);
   }
 
-  function row(item: BookmarkItem, day: BookmarkDay) {
+  // Stands over the line's own button, so each picture can be pressed by itself.
+  function album(line: BookmarkItem[], label: string) {
+    const more = line.length - SHOTS;
+    return (
+      <span className="bm-album">
+        {line[0].mine ? (
+          <span className="bm-me" aria-hidden="true">
+            {t("thread.you")}
+          </span>
+        ) : null}
+        {line.slice(0, SHOTS).map((item, i) => {
+          const name = item.name || t("thread.picture");
+          const rest = i === SHOTS - 1 && more > 0 ? more : 0;
+          const src = item.path && !noPicture.includes(item.path) ? item.path : null;
+          return (
+            <button
+              key={JSON.stringify(item.part)}
+              type="button"
+              className="bm-shot"
+              title={name}
+              aria-label={rest ? `${name}, +${rest}` : name}
+              onClick={() => onOpen(item.agent, item.id, item.part)}
+            >
+              {src ? (
+                <img
+                  src={knownFileSrc(src)}
+                  alt=""
+                  loading="lazy"
+                  onError={() => setNoPicture((cur) => [...cur, src])}
+                />
+              ) : (
+                <ImageIcon size={18} />
+              )}
+              {rest ? <span className="bm-shot-more">+{rest}</span> : null}
+            </button>
+          );
+        })}
+        <span className="bm-attach-name" aria-hidden="true">
+          {label}
+        </span>
+      </span>
+    );
+  }
+
+  function row(line: BookmarkItem[], day: BookmarkDay) {
+    const item = line[0];
+    const many = line.length > 1 ? t("thread.pictures", { n: line.length }) : null;
     const full = fullName(item.agent);
     const shown = shownName(item.agent);
     // One message can have a line for each part of it that is bookmarked.
-    const key = `${item.agent}:${item.id}:${item.part ? JSON.stringify(item.part) : ""}`;
+    // Its pictures are one line, whichever of them are left.
+    const part = item.part?.kind === "image" ? "pictures" : (item.part?.kind ?? "");
+    const key = `${item.agent}:${item.id}:${part}`;
     const picture =
-      item.attachment === "image" && item.path && !noPicture.includes(key) ? item.path : null;
+      item.attachment === "image" && item.path && !noPicture.includes(item.path) ? item.path : null;
     const kind = item.attachment === "image" ? t("thread.picture") : t("archive.files");
     return (
       <li key={key} className="bm-row">
-        <button type="button" className="bm-open" onClick={() => onOpen(item.agent, item.id)}>
+        <button type="button" className="bm-open" onClick={() => onOpen(item.agent, item.id, item.part)}>
           {face(item.agent, "bm-face")}
           <span className="bm-text">
             <span className="bm-line">
@@ -216,7 +270,14 @@ export function BookmarksPane({
                 {stamp(item.ts, day)}
               </time>
             </span>
-            {item.preview || item.card ? (
+            {many ? (
+              <span className="bm-album-room">
+                <span className="sr-only">
+                  {item.mine ? `${t("thread.you")} ` : ""}
+                  {many}
+                </span>
+              </span>
+            ) : item.preview || item.card ? (
               <span className="bm-preview">
                 {item.mine ? <span className="bm-me">{t("thread.you")}</span> : null}
                 {item.card ? <span className="bm-me">{t(CARD_KEYS[item.card])}</span> : null}
@@ -233,7 +294,7 @@ export function BookmarksPane({
                     src={knownFileSrc(picture)}
                     alt=""
                     loading="lazy"
-                    onError={() => setNoPicture((cur) => [...cur, key])}
+                    onError={() => setNoPicture((cur) => [...cur, picture])}
                   />
                 ) : (
                   <span className="bm-kind">
@@ -245,6 +306,7 @@ export function BookmarksPane({
             )}
           </span>
         </button>
+        {many ? album(line, many) : null}
         <button
           type="button"
           className="bm-remove"
@@ -253,7 +315,7 @@ export function BookmarksPane({
           onClick={(e) => {
             const all = [...(body.current?.querySelectorAll(".bm-row") ?? [])];
             focusAt.current = all.indexOf(e.currentTarget.closest(".bm-row")!);
-            onRemove(item);
+            line.forEach(onRemove);
           }}
         >
           <Bookmark size={16} fill="currentColor" />
@@ -344,7 +406,7 @@ export function BookmarksPane({
               {days.map((group) => (
                 <section key={group.day} className="bm-day">
                   <h3 className="bm-day-label">{t(DAY_KEYS[group.day])}</h3>
-                  <ul className="bm-list">{group.rows.map((item) => row(item, group.day))}</ul>
+                  <ul className="bm-list">{group.rows.map((line) => row(line, group.day))}</ul>
                 </section>
               ))}
               {rows.length ? null : (
