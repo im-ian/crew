@@ -53,10 +53,22 @@ function withdraw(agent: string, mark: FeedbackMark) {
 }
 
 /** 👍 and 👎 at the end of a bot balloon's chip. */
-export function RateButtons({ agent, id, text }: { agent: string; id: string; text: string }) {
+export function RateButtons({
+  agent,
+  id,
+  text,
+  onPress,
+}: {
+  agent: string;
+  id: string;
+  text: string;
+  /** Which of the reply's rows was pressed, so the mark shows beside it. */
+  onPress?: () => void;
+}) {
   const t = useT();
   const mark = useMark(agent, id);
   const press = (up: boolean) => {
+    onPress?.();
     if (mark && mark.up === up) {
       withdraw(agent, mark);
       return;

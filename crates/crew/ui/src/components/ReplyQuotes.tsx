@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { TFn } from "../i18n";
 import { useT } from "../LocaleContext";
-import { pictureQuote, type ReplyHead } from "../reply";
+import { groupPictureReplies, pictureQuote, type ReplyHead } from "../reply";
 import type { AgentInfo } from "../types";
 import { useFitNames } from "../useFitNames";
 import { usePopover } from "../usePopover";
@@ -21,7 +21,7 @@ const EDGE = 12;
  * between bots.
  */
 export function ReplyQuotes({
-  replies,
+  replies: sent,
   agents,
   whoOf,
   onJump,
@@ -37,6 +37,7 @@ export function ReplyQuotes({
   marksAgent?: string | null;
 }) {
   const t = useT();
+  const replies = groupPictureReplies(sent);
   const row = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const { open, setOpen, rootRef } = usePopover(replies.length > QUOTES_NARROW);
@@ -71,6 +72,7 @@ export function ReplyQuotes({
         <PictureQuote
           key={i}
           quote={picture}
+          refs={reply.refs}
           agent={marksAgent}
           onPreview={
             inList

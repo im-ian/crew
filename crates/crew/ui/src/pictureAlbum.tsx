@@ -203,6 +203,17 @@ function userPieces(message: ChatMessage, baseDir: string | undefined): Piece[] 
 }
 
 /**
+ * The pictures a block of a message draws, each as a reply names it: its path,
+ * its web address, or its name.
+ */
+export function pictureRefs(text: string, defs?: string, baseDir?: string): string[] {
+  return imagesIn(text, defs, baseDir)
+    .map(chosenShot)
+    .map((shot) => shot.path ?? (/^https?:\/\//i.test(shot.src) ? shot.src : shot.alt))
+    .filter(Boolean);
+}
+
+/**
  * The open conversation's pictures, in message order. Bot notes that open in
  * the side chat are that chat's pictures, not these. A room's notes stay,
  * because the thread unfolds them here.

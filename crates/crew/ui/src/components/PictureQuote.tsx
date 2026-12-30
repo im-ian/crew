@@ -3,7 +3,7 @@ import { FileText, ImageOff } from "../icons";
 import { useT } from "../LocaleContext";
 import { isWindowsPath } from "../fileRef";
 import { fileName, mediaKind } from "../markdown";
-import type { pictureQuote } from "../reply";
+import { PICTURE_FROM, pictureQuote } from "../reply";
 import { fileSrc } from "../transport";
 import { MediaPreview } from "./MediaPreview";
 import { SentPreviewOpen } from "./RegionNotes";
@@ -30,10 +30,13 @@ type Quote = NonNullable<ReturnType<typeof pictureQuote>>;
  */
 export function PictureQuote({
   quote,
+  refs,
   onPreview,
   agent,
 }: {
   quote: Quote;
+  /** Several pictures quoted as one: all of them. It says how many, not a name. */
+  refs?: readonly string[];
   onPreview?: (open: boolean) => void;
   /** This chat, so reopening draws the areas that were sent about the original. */
   agent?: string | null;
@@ -52,9 +55,17 @@ export function PictureQuote({
   const drawn = kind === "image" && !!src && !gone;
   const missing = !drawn && (kind === "image" || quote.src === "name");
   const regions = quote.regions ? t("thread.pictureRegions", { n: quote.regions.count }) : "";
-  const about = [`${t("thread.replyToPicture")}: ${name}`, regions, missing ? t("thread.pictureGone") : ""]
+  const many = refs && refs.length > 1 ? refs : null;
+  const label = many ? t("thread.pictures", { n: many.length }) : t(missing ? "thread.pictureGone" : "thread.picture");
+  const about = [`${t("thread.replyToPicture")}: ${many ? label : name}`, regions, missing ? t("thread.pictureGone") : ""]
     .filter(Boolean)
     .join(", ");
+  // What the preview of a group pages through: the ones it can load.
+  const shots = (many ?? []).flatMap((ref) => {
+    const one = pictureQuote({ from: PICTURE_FROM, snippet: ref });
+    const at = one?.src === "url" ? ref : one?.src === "path" ? quoteFileSrc(ref) : null;
+    return one && at ? [{ src: at, alt: one.name, kind: "image" as const, path: one.src === "path" ? ref : undefined }] : [];
+  });
   const show = (on: boolean) => {
     setOpen(on);
     onPreview?.(on);
@@ -79,12 +90,14 @@ export function PictureQuote({
           )}
         </span>
         <b className={"reply-quote-who" + (missing ? " is-kept" : "")}>
-          {t(missing ? "thread.pictureGone" : "thread.picture")}
+          {label}
         </b>
-        <span className="reply-quote-text">{name}</span>
+        {many ? null : <span className="reply-quote-text">{name}</span>}
         {regions ? <span className="reply-quote-regions">{regions}</span> : null}
       </button>
-      {open && kind === "image" && quote.src !== "name" ? (
+      {open && many ? (
+        <MediaPreview shots={shots} start={0} onClose={() => show(false)} />
+      ) : open && kind === "image" && quote.src !== "name" ? (
         <SentPreviewOpen
           path={quote.ref}
           marked={quote.regions?.marked}

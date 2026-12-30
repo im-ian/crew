@@ -3469,25 +3469,28 @@ button.channel-who:hover {
   max-width: 72%;
   min-width: 0;
 }
-.msg-media {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+/* A message's pictures and their buttons: a balloon's row without a balloon. */
+.media-row {
   align-self: flex-start;
-  gap: 6px;
   /* The picture's file is wider than the 320px it is drawn at. Without a cap
      that width becomes this box, and the picture sits in the middle of it. */
   width: max-content;
   max-width: min(100%, 320px);
   min-width: 0;
 }
-.row.me .msg-media {
-  align-items: flex-end;
-  align-self: flex-end;
+.row.me .media-row { align-self: flex-end; }
+.msg-media {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
 }
-.msg-media + .bubble-row,
-.msg-media + .bubble-stack,
-.bubble-stack + .msg-media { margin-top: var(--space-6); }
+.row.me .msg-media { align-items: flex-end; }
+.media-row + .bubble-row,
+.media-row + .bubble-stack,
+.bubble-stack + .media-row,
+.bubble-row + .media-row { margin-top: var(--space-6); }
 /* A sent picture's notes sit in the balloon under it. The count is only for marks with no words. */
 .region-count { pointer-events: none; }
 .region-count > span,
@@ -3729,11 +3732,13 @@ button.sys-note:focus-visible {
   transition: opacity var(--dur-fast) var(--ease);
 }
 .bubble-stack .msg-actions,
+.channel-msg > .media-row > .msg-actions,
 .xfer .msg-actions {
   left: calc(100% + 8px);
   right: auto;
 }
-.bubble-stack .msg-actions {
+.bubble-stack .msg-actions,
+.channel-msg > .media-row > .msg-actions {
   /* Avatar and gap, then the balloon. The pad is still inside the pane. */
   max-width: calc(100cqw - var(--face-col, 42px) - 100% - 8px + var(--content-pad));
 }
@@ -3748,6 +3753,7 @@ button.sys-note:focus-visible {
 }
 /* The gap between the balloon and the chip is still part of the chip. */
 .bubble-stack .msg-actions::before,
+.channel-msg > .media-row > .msg-actions::before,
 .xfer .msg-actions::before,
 .me-msg .msg-actions::before {
   content: "";
@@ -3757,6 +3763,7 @@ button.sys-note:focus-visible {
   width: 12px;
 }
 .bubble-stack .msg-actions::before,
+.channel-msg > .media-row > .msg-actions::before,
 .xfer .msg-actions::before {
   right: 100%;
 }
@@ -3793,6 +3800,20 @@ button.sys-note:focus-visible {
 .me-msg::after {
   right: 100%;
 }
+/* The user's pictures and words each have their own buttons, so each row has
+   its own strip on the left in place of the message's one. */
+.me-msg:has(> .media-row)::after { content: none; }
+.me-msg:has(> .media-row) > .bubble-row::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: auto;
+  right: 100%;
+  width: 16rem;
+  max-width: calc(100cqw - 100% + var(--content-pad));
+  z-index: 1;
+}
 .msg-time {
   display: inline-flex;
   align-items: center;
@@ -3825,7 +3846,7 @@ button.sys-note:focus-visible {
 }
 .bubble-row.has-actions:hover > .msg-actions,
 .bubble-row.has-actions:focus-within > .msg-actions,
-.me-msg:hover .msg-actions,
+.me-msg:not(:has(> .media-row)):hover .msg-actions,
 .xfer:hover .msg-actions,
 .msg-actions:focus-within,
 .msg-actions:has(.copy-btn.is-done) {
@@ -12989,7 +13010,8 @@ html.is-web.is-standalone[data-theme="light"]::after {
 }
 .swipe-reply[data-act="remove"].is-armed svg { fill: none; }
 .swipe-reply[data-act="remove"].is-armed .x { display: inline; }
-.bubble-row > .bubble {
+.bubble-row > .bubble,
+.bubble-row > .msg-media {
   position: relative;
   z-index: 1;
 }
