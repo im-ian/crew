@@ -350,6 +350,8 @@ export const api = {
       sinceTs: page.sinceTs ?? null,
       rev: page.rev ?? null,
     }),
+  /** Bookmarks a message, or takes the bookmark off. */
+  setBookmark: (agent: string, id: string, on: boolean) => invoke<void>("set_bookmark", { agent, id, on }),
   /**
    * How far each chat has been read, on any device (the window or a paired
    * phone), by chat key. A device keeps its own copy too; the later wins.

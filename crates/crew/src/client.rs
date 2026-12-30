@@ -82,6 +82,8 @@ fn answer_timeout(req: &Request) -> Option<Duration> {
         | Request::LoginScreen { .. }
         | Request::Messages { .. }
         | Request::PictureQuotes { .. }
+        | Request::Bookmarks
+        | Request::SetBookmark { .. }
         | Request::MessagesPage { .. }
         | Request::ArchiveItems { .. }
         | Request::AddAgent { .. }
@@ -315,6 +317,8 @@ fn answers(req: &Request, ev: &Event) -> bool {
         Request::Snapshot { .. } => matches!(ev, Event::Snapshot { .. }),
         Request::Messages { .. } => matches!(ev, Event::Messages { .. }),
         Request::PictureQuotes { .. } => matches!(ev, Event::PictureQuotes { .. }),
+        Request::Bookmarks => matches!(ev, Event::Bookmarks { .. }),
+        Request::SetBookmark { .. } => matches!(ev, Event::Ok),
         Request::LoginScreen { .. } => matches!(ev, Event::LoginScreen { .. }),
         Request::LoginStart { .. } | Request::LoginInput { .. } | Request::LoginCancel { .. } => {
             matches!(ev, Event::Ok)

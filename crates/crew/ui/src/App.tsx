@@ -73,6 +73,7 @@ import type { TFn } from "./i18n";
 import { jumpTarget } from "./island";
 import { focusComposerOnTab, isTypingTarget, shortcutId, tabPlace } from "./shortcuts";
 import { fileViewTakesKey } from "./fileFind";
+import { BubbleMenu } from "./components/BubbleMenu";
 import { FileMenu } from "./components/FileMenu";
 import { isWeb } from "./web";
 import { onOpenChat } from "./webPush";
@@ -1025,6 +1026,9 @@ export function App() {
             showTools={showTools}
             lookAtCaret={false}
             split
+            onBookmark={(msg, on) => {
+              if (id) crew.setBookmark(id, msg, on);
+            }}
           />
         </section>
       );
@@ -1085,6 +1089,11 @@ export function App() {
           onLoadOlder={crew.loadOlder}
           outsideAskId={crew.outsideAskId}
           onReply={(target) => composerRef.current?.replyTo(target)}
+          onBookmark={
+            crew.selectedKind === "agent" && crew.selected
+              ? (msg, on) => crew.setBookmark(crew.selected!, msg, on)
+              : undefined
+          }
           onJump={crew.highlightMessage}
           peekFocus={peekOpen ? peek?.focus[0] ?? null : null}
           onPeek={togglePeek}
@@ -1467,6 +1476,7 @@ export function App() {
         notify={(text, tone) => crew.showToast(text, tone, tone === "ok")}
         onOpen={() => crew.hideCtx()}
       />
+      <BubbleMenu onOpen={() => crew.hideCtx()} />
       <SettingsPane
         open={settingsOpen}
         theme={theme}

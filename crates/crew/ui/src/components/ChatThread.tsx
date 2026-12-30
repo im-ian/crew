@@ -140,6 +140,7 @@ import { Avatar } from "./Avatar";
 import { quoteFrom } from "./ReplyQuote";
 import { RegionBadgeContext, RegionNotes } from "./RegionNotes";
 import { ReplyQuotes } from "./ReplyQuotes";
+import { BookmarkButton, BookmarkMark, BookmarkProvider } from "./Bookmarks";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
 import { ChoiceCompare } from "./ChoiceCompare";
@@ -330,6 +331,8 @@ type Props = {
   outsideAskId?: string | null;
   /** The chat is split in two. Turning it on or off rebuilds the box around the thread. */
   split?: boolean;
+  /** Bookmarks a message of this chat, or takes the bookmark off. */
+  onBookmark?: (id: string, on: boolean) => void;
 };
 
 function ChatThreadView({
@@ -370,6 +373,7 @@ function ChatThreadView({
   onLoadOlder,
   outsideAskId = null,
   split = false,
+  onBookmark,
 }: Props) {
   const { locale } = useLocale();
   const ref = useRef<HTMLDivElement>(null);
@@ -1166,6 +1170,7 @@ function ChatThreadView({
   return (
     <PictureAlbumProvider album={album}>
     <AnswerEnterContext.Provider value={enterSends}>
+    <BookmarkProvider ids={currentAgent?.bookmarks} onSet={onBookmark}>
     <div className="thread-wrap">
       <div
         className="thread"
@@ -1242,6 +1247,7 @@ function ChatThreadView({
         onQuestion={jumpToQuestion}
       />
     </div>
+    </BookmarkProvider>
     </AnswerEnterContext.Provider>
     </PictureAlbumProvider>
   );
@@ -2225,8 +2231,10 @@ function IncomingView({
                 }
               >
                 {closing ? <div className="dots-clip">{bubble}</div> : bubble}
+                {i === 0 && copy ? <BookmarkMark id={m.id} /> : null}
                 {copy ? (
                   <MsgActions
+                    id={m.id}
                     copy={copy}
                     ts={m.ts}
                     onReply={
@@ -4964,7 +4972,9 @@ function Bubble({
                 ) : undefined
               }
             />
+            <BookmarkMark id={m.id} />
             <MsgActions
+              id={m.id}
               copy={[noteCopy, plainSkills(prose).trim()].filter(Boolean).join("\n\n")}
               ts={m.ts}
               onReply={
@@ -5077,7 +5087,10 @@ export function MsgActions({
   ts = 0,
   onReply,
   rate,
+  id,
 }: {
+  /** The message, for its bookmark button. */
+  id?: string;
   copy?: string;
   ts?: number;
   onReply?: () => void;
@@ -5097,6 +5110,7 @@ export function MsgActions({
       ) : null}
       {copy ? <CopyButton text={copy} /> : null}
       {onReply ? <ReplyButton onClick={onReply} /> : null}
+      {onReply && id ? <BookmarkButton id={id} /> : null}
       {rate}
     </div>
   );

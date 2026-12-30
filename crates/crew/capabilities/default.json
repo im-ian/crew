@@ -43,6 +43,8 @@
     "allow-get-snapshot",
     "allow-get-messages",
     "allow-picture-quotes",
+    "allow-bookmarks",
+    "allow-set-bookmark",
     "allow-get-messages-page",
     "allow-daemon-ping",
     "allow-note-ui-error",

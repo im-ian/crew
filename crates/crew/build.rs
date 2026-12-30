@@ -41,6 +41,8 @@ fn main() {
             "get_snapshot",
             "get_messages",
             "picture_quotes",
+            "bookmarks",
+            "set_bookmark",
             "get_messages_page",
             "daemon_ping",
             "note_ui_error",

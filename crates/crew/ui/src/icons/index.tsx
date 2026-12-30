@@ -233,6 +233,24 @@ export function Reply(props: Props) {
   );
 }
 
+export function Bookmark(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+    </Icon>
+  );
+}
+
+export function BookmarkX(props: Props) {
+  return (
+    <Icon {...props}>
+      <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+      <path d="m14.5 7.5-5 5" />
+      <path d="m9.5 7.5 5 5" />
+    </Icon>
+  );
+}
+
 export function Copy(props: Props) {
   return (
     <Icon {...props}>

@@ -333,7 +333,7 @@ pub fn round(keys: &[String], chat: impl Fn(&str) -> Chat, now: u64) -> Round {
         if setting() != Some(keep) {
             break;
         }
-        if !crate::transcript::any_row(key, |m| expired(m, cutoff)) {
+        if !any_to_go(key, cutoff) {
             continue;
         }
         match remove(key, cutoff, &chat, &mut out) {
@@ -368,7 +368,7 @@ fn carry_out(chat: &impl Fn(&str) -> Chat, out: &mut Round) {
         if asked().is_none_or(|now| now.cutoff != job.cutoff || now.days != job.days) {
             return;
         }
-        if crate::transcript::any_row(key, |m| expired(m, job.cutoff)) {
+        if any_to_go(key, job.cutoff) {
             match remove(key, job.cutoff, chat, out) {
                 Removal::Done => {}
                 Removal::Busy => continue,
@@ -394,6 +394,12 @@ enum Removal {
     Unsaved,
 }
 
+/// Whether a round has a row of `key` to take.
+fn any_to_go(key: &str, cutoff: u64) -> bool {
+    crate::bookmarks::kept(key)
+        .is_some_and(|kept| crate::transcript::any_row(key, |m| expired(m, cutoff) && !kept.contains(&m.id)))
+}
+
 /// The rows of `key` older than `cutoff`, and what hung on them. A chat that
 /// is not on the roster counts as done.
 fn remove(key: &str, cutoff: u64, chat: &impl Fn(&str) -> Chat, out: &mut Round) -> Removal {
@@ -403,7 +409,11 @@ fn remove(key: &str, cutoff: u64, chat: &impl Fn(&str) -> Chat, out: &mut Round)
         Chat::Busy => return Removal::Busy,
         Chat::Unlisted => return Removal::Done,
     }
-    match crate::transcript::remove_rows(key, |m| expired(m, cutoff)) {
+    // Bookmarked messages stay. With a file that does not read, so does all.
+    let Some(kept) = crate::bookmarks::kept(key) else {
+        return Removal::Done;
+    };
+    match crate::transcript::remove_rows(key, |m| expired(m, cutoff) && !kept.contains(&m.id)) {
         Ok(0) => Removal::Done,
         Ok(rows) => {
             let saved = update_state(|state| state.cuts.insert(key.into(), cutoff));
@@ -441,7 +451,10 @@ pub fn preview(keys: &[String], keep: Keep, now: u64) -> Preview {
     };
     out.cutoff = cutoff;
     for key in keys {
-        let n = crate::transcript::count_rows(key, |m| expired(m, cutoff)) as u64;
+        let Some(kept) = crate::bookmarks::kept(key) else {
+            continue;
+        };
+        let n = crate::transcript::count_rows(key, |m| expired(m, cutoff) && !kept.contains(&m.id)) as u64;
         if n > 0 {
             out.rows += n;
             out.chats += 1;

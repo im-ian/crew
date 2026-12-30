@@ -16,10 +16,12 @@ const SLANT: Steps = [[-6, 5], [-9, 8], [-14, 12], [-18, 14], [-18, 15]];
 const COAST: Steps = [-18, -16, -14, -12, -10, -9, -8, -7, -6, -5, -4, -3, -2, -2, -1, -1].map((x) => [x, 0]);
 
 let replies: string[];
+/** Rows whose bookmark button was pressed. */
+let marks: string[];
 let off: (() => void) | undefined;
 
 function row(id: string, inner = "words") {
-  return `<div class="bubble-row has-actions" id="${id}"><div class="bubble">${inner}</div><div class="msg-actions"><button class="reply-btn"></button></div></div>`;
+  return `<div class="bubble-row has-actions" id="${id}"><div class="bubble">${inner}</div><div class="msg-actions"><button class="reply-btn"></button><button class="bookmark-btn"></button></div></div>`;
 }
 
 const $ = (selector: string) => document.querySelector<HTMLElement>(selector)!;
@@ -55,6 +57,7 @@ beforeEach(() => {
   document.body.innerHTML = `<div class="thread">${row("a")}${row("b")}<div class="bubble-row" id="plain"><div class="bubble">no reply</div></div></div>`;
   swipeThread($(".thread"));
   replies = [];
+  marks = [];
   document.addEventListener("click", note);
 });
 afterEach(() => {
@@ -65,8 +68,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 function note(e: Event) {
-  const hit = (e.target as Element).closest(".reply-btn");
-  if (hit) replies.push(hit.closest(".bubble-row")!.id);
+  const hit = (e.target as Element).closest(".reply-btn, .bookmark-btn");
+  if (hit) (hit.matches(".reply-btn") ? replies : marks).push(hit.closest(".bubble-row")!.id);
 }
 
 describe("with the app's word on the fingers (macOS)", () => {
@@ -80,7 +83,7 @@ describe("with the app's word on the fingers (macOS)", () => {
     later(60);
   };
 
-  it("replies to a push right or left, once, when the fingers lift", () => {
+  it("replies to a push right and bookmarks one left, once, when the fingers lift", () => {
     say("begin");
     push(RIGHT);
     expect(pulled()).toBeGreaterThan(REPLY_PX);
@@ -98,7 +101,48 @@ describe("with the app's word on the fingers (macOS)", () => {
     expect($("#a").classList.contains("is-swiping")).toBe(false);
 
     swipe(LEFT, bubble("b"));
-    expect(replies).toEqual(["a", "b"]);
+    expect(replies).toEqual(["a"]);
+    expect(marks).toEqual(["b"]);
+  });
+
+  it("shows what the side does, and takes a bookmark off one that has it", () => {
+    say("begin");
+    push(RIGHT);
+    expect(arrow()!.dataset.act).toBe("reply");
+    say("cancel");
+    later(400);
+    say("begin");
+    push(LEFT);
+    expect(arrow()!.dataset.act).toBe("add");
+    say("cancel");
+    later(400);
+    $("#a .bookmark-btn").dataset.on = "true";
+    say("begin");
+    push(LEFT);
+    expect(arrow()!.dataset.act).toBe("remove");
+    say("end");
+    later(60);
+    expect(marks).toEqual(["a"]);
+  });
+
+  it("does only what the side it was let go on does", () => {
+    say("begin");
+    push(RIGHT);
+    push([...LEFT, ...LEFT]);
+    say("end");
+    later(60);
+    expect(marks).toEqual(["a"]);
+    expect(replies).toEqual([]);
+  });
+
+  it("does not go left where there is no bookmark", () => {
+    $("#a .bookmark-btn").remove();
+    say("begin");
+    push(LEFT);
+    expect(pulled()).toBe(0);
+    say("end");
+    later(60);
+    expect(replies).toEqual([]);
   });
 
   it("puts the arrow on the side the balloon left", () => {
@@ -379,7 +423,8 @@ describe("with the app's word on the fingers (macOS)", () => {
     expect(pulled()).toBe(-59);
     say("end");
     later(60);
-    expect(replies).toEqual(["a"]);
+    expect(marks).toEqual(["a"]);
+    expect(replies).toEqual([]);
     expect(SWIPE_MAX).toBeGreaterThan(59);
   });
 });
@@ -389,7 +434,7 @@ describe("guessing from the wheel alone (Windows, a browser)", () => {
     off = installWheelSwipe({ phases: false });
   });
 
-  it("replies to a push right or left once the wheels stop", () => {
+  it("replies to a push right and bookmarks one left once the wheels stop", () => {
     push(RIGHT);
     expect(arrow()!.classList.contains("is-armed")).toBe(true);
     expect(replies).toEqual([]);
@@ -398,7 +443,8 @@ describe("guessing from the wheel alone (Windows, a browser)", () => {
     expect(pulled()).toBe(0);
     push(LEFT, bubble("b"));
     later(IDLE_MS + 10);
-    expect(replies).toEqual(["a", "b"]);
+    expect(replies).toEqual(["a"]);
+    expect(marks).toEqual(["b"]);
   });
 
   it("goes back for a short push, and for one taken back", () => {
@@ -495,7 +541,7 @@ describe("where the balloon stops", () => {
     expect(arrow()).not.toBeNull();
     say("end");
     later(60);
-    expect(replies).toEqual(["a"]);
+    expect(marks).toEqual(["a"]);
   });
 
   it("at the chat's edge when the face is above or below it", () => {
@@ -529,7 +575,8 @@ describe("where the balloon stops", () => {
       touch("touchend", 100 + dx);
       later(400);
     }
-    expect(replies).toEqual(["a", "a"]);
+    expect(replies).toEqual(["a"]);
+    expect(marks).toEqual(["a"]);
     stop();
   });
 });
