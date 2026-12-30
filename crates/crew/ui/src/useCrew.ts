@@ -1494,7 +1494,14 @@ export function useCrew() {
       keep(id, merged.rows, merged.win);
       show(id);
     } catch {
-      // The next scroll or jump asks again.
+      // The next scroll asks again. A jump is given up, unless the reader has
+      // since gone to another chat or line: its flash would wait for this row,
+      // and pull them to it whenever it happened to load.
+      if (need && selectedRef.current.id === id && highlightRef.current === need) {
+        highlightRef.current = null;
+        setHighlightId(null);
+        showToast(tRef.current("thread.messageLoadFailed"), "error");
+      }
     } finally {
       loadingOlder.current = false;
       olderRun.current = null;
