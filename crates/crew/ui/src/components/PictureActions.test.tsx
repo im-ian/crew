@@ -150,6 +150,19 @@ describe("a message's pictures", () => {
     expect(all(".rate-pop")).toHaveLength(1);
   });
 
+  it("have their own row per group and one mark in a reply that goes back and forth", async () => {
+    await draw(said(`하나\n\n![a](/tmp/a.png)\n\n둘\n\n![b](/tmp/b.png)`));
+    const groups = all(".media-row");
+    expect(groups).toHaveLength(2);
+    await click(groups[0].querySelector(".reply-btn")!);
+    expect(onReply.mock.lastCall![0]).toMatchObject({ from: "picture", text: "/tmp/a.png" });
+    await click(groups[1].querySelector(".rate-btn")!);
+    expect(all(".rate-mark")).toHaveLength(1);
+    expect(all(".media-row")[1].querySelector(".rate-mark")).not.toBeNull();
+    // The other group's thumb shows the same state.
+    expect(all(".media-row")[0].querySelector(".rate-btn")!.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("leave the words' right click its thumbs", async () => {
     await draw(said(`설명\n\n${PICS}`));
     await rightClick($(".bubble-stack .bubble"));
