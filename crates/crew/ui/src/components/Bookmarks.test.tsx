@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../LocaleContext";
-import { BookmarkButton, BookmarkMark, BookmarkProvider } from "./Bookmarks";
+import { BOOKMARK_MOVE_MS, BookmarkButton, BookmarkMark, BookmarkProvider } from "./Bookmarks";
 import { BubbleMenu } from "./BubbleMenu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -156,5 +156,73 @@ describe("bookmarks on a balloon", () => {
     document.getSelection()!.selectAllChildren($(".bubble"));
     expect(rightClick($(".bubble"))).toBe(false);
     expect(rows()).toHaveLength(0);
+  });
+});
+
+describe("how a bookmark moves", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const mark = () => document.querySelector<HTMLElement>(".bookmark-mark");
+  const moving = () => [...document.querySelectorAll(".bookmark-in, .bookmark-out")].length;
+  const press = () => act(() => $(".bookmark-btn").click());
+  const wait = () => act(() => void vi.advanceTimersByTime(BOOKMARK_MOVE_MS));
+
+  it("stays still for a chat opened or a change from another device", () => {
+    show(["m1"]);
+    expect(moving()).toBe(0);
+    show([]);
+    expect(mark()).toBeNull();
+    show(["m1"]);
+    expect(moving()).toBe(0);
+  });
+
+  it("pops the mark and the button the user pressed, once", () => {
+    show();
+    press();
+    show(["m1"]);
+    expect(mark()!.classList.contains("bookmark-in")).toBe(true);
+    expect($(".bookmark-btn").classList.contains("bookmark-in")).toBe(true);
+    expect(mark()!.classList.contains("is-late")).toBe(false);
+    wait();
+    expect(mark()).not.toBeNull();
+    expect(moving()).toBe(0);
+  });
+
+  it("holds the mark back while a swiped balloon swings home", () => {
+    show();
+    $(".bookmark-btn").dataset.swiped = "";
+    press();
+    show(["m1"]);
+    expect(mark()!.classList.contains("is-late")).toBe(true);
+    expect($(".bookmark-btn").dataset.swiped).toBeUndefined();
+  });
+
+  it("drains a mark the user takes off, then removes it", () => {
+    show(["m1"]);
+    press();
+    show([]);
+    expect(mark()!.classList.contains("bookmark-out")).toBe(true);
+    expect(mark()!.getAttribute("aria-hidden")).toBe("true");
+    wait();
+    expect(mark()).toBeNull();
+    show(["m1"]);
+    expect(moving()).toBe(0);
+  });
+
+  it("does not pop again when a save is refused", () => {
+    show();
+    press();
+    show(["m1"]);
+    show([]);
+    expect(mark()).toBeNull();
+    expect(moving()).toBe(0);
+    wait();
+    show(["m1"]);
+    press();
+    show([]);
+    show(["m1"]);
+    expect(mark()).not.toBeNull();
+    expect(moving()).toBe(0);
   });
 });
