@@ -38,7 +38,7 @@ use super::{
     cli_command, end_agy_subagents, end_turn_early, event_session_id, grok_event,
     is_claude_turn_start, is_stale, is_turn_end, keep_background, kill_all, listed_subagent_end,
     note_claude_background, note_sealed_grok_child, note_stdout, note_stopped_line,
-    push_subagent_note, release_sealed_if_idle, settle_grok_reply, show_compacts, stream_line,
+    push_subagent_note, settle_grok_reply, show_compacts, stream_line,
     strip_tui_noise, CliKind, CloseWait, CompactingGuard, HeadlessInner, HeadlessSession,
     ParseState, SubagentNote, TurnOutcome,
 };
@@ -65,9 +65,11 @@ pub(super) struct LiveCli {
     /// ACP: what the last turn knew of grok's subagents. Their notes go on
     /// between turns, and the next turn goes on from here.
     grok_state: Option<ParseState>,
-    /// Claude: subagents still running after the reply, so a report that
-    /// arrives once the turn has closed can let the bot go idle.
+    /// Claude: its subagents, so a report that arrives once the turn has
+    /// closed is still told in that subagent's side chat.
     claude_state: Option<ParseState>,
+    /// Claude: the subagents a routine's turn started, as (call, routine).
+    routine_subs: Vec<(String, String)>,
     /// Codex: the turn app-server is running, so a stop can interrupt it.
     /// Cleared when that turn completes, so a stop never interrupts the last one.
     turn_id: Option<String>,
@@ -289,6 +291,8 @@ static TURN_NO: AtomicU64 = AtomicU64::new(1);
 struct Sink {
     /// This turn's number (`owed_work::Turn::no`).
     no: u64,
+    /// The routine this turn runs, if it is one.
+    routine: Option<String>,
     /// The bot that asked for it, if one did.
     asker: Option<crate::targeting::TurnOrigin>,
     /// What it says is for the user (`owed_work::Turn::for_user`).
@@ -551,6 +555,7 @@ fn claim(
     key: Option<&(String, zeroize::Zeroizing<String>)>,
 ) -> anyhow::Result<Claimed> {
     let (argv, started) = (&launch.argv, &launch.started);
+    let routine = crate::daemon::turn_origin(&session.id).and_then(|origin| origin.routine);
     let (old, rest_close, reused) = {
         let mut inner = session.inner.lock().expect("headless inner");
         if inner.generation != generation {
@@ -582,6 +587,7 @@ fn claim(
             live.turns.push_back(Sink {
                 no: TURN_NO.fetch_add(1, Ordering::Relaxed),
                 asker: inner.asker.clone(),
+                routine: routine.clone(),
                 for_user: inner.for_user,
                 said: false,
                 generation,
@@ -660,6 +666,7 @@ fn claim(
                 next_id: 1,
                 grok_state: None,
                 claude_state: None,
+                routine_subs: Vec::new(),
                 turn_id: None,
                 approval: launch.codex.as_ref().and_then(|c| c.approval.clone()),
                 pid,
@@ -669,6 +676,7 @@ fn claim(
             live.turns.push_back(Sink {
                 no: TURN_NO.fetch_add(1, Ordering::Relaxed),
                 asker: inner.asker.clone(),
+                routine: routine.clone(),
                 for_user: inner.for_user,
                 said: false,
                 generation,
@@ -1361,15 +1369,13 @@ fn read_turn(
             if matches!(ctx.proto, Proto::Acp(_)) {
                 settle_grok_reply(session, &mut state);
             }
-            // The process stays up, with what it runs in the background. The
-            // agent is idle, and the next send goes to it. A subagent that has
-            // not reported yet is still this turn's work, so the bot stays
-            // working until that line arrives. A turn the CLI opened while a
-            // prompt is still open only seals its own bubble.
+            // The process stays up, with what it runs in the background,
+            // Claude's subagents too. The agent is idle, and the next send
+            // goes to it. grok's subagent is still this turn's work, so the
+            // bot stays working until it reports. A turn the CLI opened while
+            // a prompt is still open only seals its own bubble.
             if state.got_text && !ctx.pending {
-                let waiting = (ctx.proto == Proto::Claude && claude_still_waiting(session, ctx.serial))
-                    || grok_subagents_out(ctx.proto, &state);
-                end_turn_early(session, generation, *turn, waiting);
+                end_turn_early(session, generation, *turn, grok_subagents_out(ctx.proto, &state));
             }
             break;
         }
@@ -1418,8 +1424,7 @@ fn read_turn(
         compacted: state.compacted,
         compact_at: state.compact_at,
         watched: Vec::new(),
-        subagents: (ctx.proto == Proto::Claude && claude_still_waiting(session, ctx.serial))
-            || grok_subagents_out(ctx.proto, &state),
+        subagents: grok_subagents_out(ctx.proto, &state),
     };
     if matches!(ctx.proto, Proto::Acp(_)) {
         keep_grok_state(session, ctx.serial, state.next_turn());
@@ -1431,7 +1436,7 @@ fn read_turn(
 }
 
 /// grok's subagents still running: a spawn not done yet, or one it put in
-/// the background. The bot is working until they report, as with Claude.
+/// the background. The bot is working until they report.
 fn grok_subagents_out(proto: Proto, state: &ParseState) -> bool {
     proto == Proto::Acp(AcpCli::Grok)
         && (!state.open_subagents.is_empty() || !state.background_calls.is_empty())
@@ -1479,21 +1484,6 @@ fn release_after_grok_subagents(session: &Arc<HeadlessSession>, serial: u64) {
                 crate::daemon::pump_inbox(&session.id);
             }
         });
-}
-
-/// The Claude subagents this process still has out, after the reply.
-fn claude_still_waiting(session: &HeadlessSession, serial: u64) -> bool {
-    session
-        .inner
-        .lock()
-        .ok()
-        .and_then(|inner| {
-            let live = inner.live.as_ref().filter(|l| l.serial == serial)?;
-            live.claude_state
-                .as_ref()
-                .map(|state| !state.claude_waiting.is_empty())
-        })
-        .unwrap_or(false)
 }
 
 /// What the next turn and the lines between turns go on from.
@@ -2175,6 +2165,7 @@ fn open_own_turn(
             for_user: asker.is_none(),
             asker: asker.clone(),
             said: false,
+            routine: None,
             generation,
             tx,
             end,
@@ -2440,7 +2431,7 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
     let mut emit = false;
     let mut between = None;
     let mut claude_notes: Vec<SubagentNote> = Vec::new();
-    let mut release_at: Option<u64> = None;
+    let mut between_notes: Vec<SubagentNote> = Vec::new();
     let mut owed = false;
     let start;
     {
@@ -2470,7 +2461,12 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
             if let Some(v) = v.as_ref() {
                 if let Some(live) = inner.live.as_mut() {
                     let mut state = live.claude_state.take().unwrap_or_default();
+                    let out = state.claude_waiting.clone();
                     claude_notes = claude_subagent_notes(v, &mut state);
+                    if let Some(name) = live.turns.front().and_then(|t| t.routine.as_ref()) {
+                        let new = state.claude_waiting.difference(&out);
+                        live.routine_subs.extend(new.map(|id| (id.clone(), name.clone())));
+                    }
                     note_claude_background(v, &mut state);
                     live.claude_state = Some(state);
                 }
@@ -2517,9 +2513,8 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
                 if let Some(v) = v.as_ref().filter(|_| !on_key) {
                     crate::usage::note_claude_event(v);
                 }
-                // The reply is already sealed. A subagent's report is a side
-                // note, and the bot is idle once nothing it started is left.
-                release_at = Some(inner.generation);
+                // A subagent's report between turns is a side note.
+                between_notes = std::mem::take(&mut claude_notes);
             } else if matches!(proto, Proto::Acp(_)) {
                 if let Some(live) = inner.live.as_mut() {
                     // A subagent grok left running reports between turns.
@@ -2534,25 +2529,8 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
     if owed {
         crate::daemon::report_work_later(&session.id);
     }
-    if let Some(generation) = release_at {
-        for note in claude_notes.drain(..) {
-            crate::headless::push_subagent_note(&session.id, &note);
-        }
-        let state = session.inner.lock().ok().and_then(|mut inner| {
-            inner
-                .live
-                .as_mut()
-                .filter(|l| l.serial == serial)
-                .and_then(|l| l.claude_state.take())
-        });
-        if let Some(state) = state {
-            release_sealed_if_idle(session, generation, &state);
-            if let Ok(mut inner) = session.inner.lock() {
-                if let Some(live) = inner.live.as_mut().filter(|l| l.serial == serial) {
-                    live.claude_state = Some(state);
-                }
-            }
-        }
+    for note in between_notes {
+        crate::headless::push_subagent_note(&session.id, &note);
     }
     if let (Some(mut state), Some(line)) = (between, line.as_deref()) {
         let out = grok_subagents_out(proto, &state);
@@ -3185,6 +3163,17 @@ pub(super) fn release_idle(session: &Arc<HeadlessSession>) -> bool {
     true
 }
 
+/// A subagent that routine `name` started is still out.
+pub(super) fn routine_subagent_out(inner: &HeadlessInner, name: &str) -> bool {
+    inner.live.as_ref().is_some_and(|live| {
+        live.claude_state.as_ref().is_some_and(|state| {
+            live.routine_subs
+                .iter()
+                .any(|(id, by)| by == name && state.claude_waiting.contains(id))
+        })
+    })
+}
+
 /// Kill the process kept up between turns, if there is one.
 pub(super) fn close(session: &HeadlessSession) {
     take_and_kill(session, None);
@@ -3277,6 +3266,7 @@ pub(super) fn plant_idle_sleep(session: &HeadlessSession) -> u32 {
         next_id: 1,
         grok_state: None,
         claude_state: None,
+        routine_subs: Vec::new(),
         turn_id: None,
         approval: None,
         pid,
@@ -3602,6 +3592,7 @@ mod tests {
                 key: String::new(),
             },
             turns: VecDeque::from([Sink {
+                routine: None,
                 no: 1,
                 asker: None,
                 for_user: true,
@@ -3619,6 +3610,7 @@ mod tests {
             next_id: 5,
             grok_state: None,
             claude_state: None,
+            routine_subs: Vec::new(),
             turn_id: None,
             approval: Some("never".into()),
             pid,
@@ -3694,6 +3686,7 @@ mod tests {
             next_id: 1,
             grok_state: None,
             claude_state: None,
+            routine_subs: Vec::new(),
             turn_id: None,
             approval: None,
             pid,
@@ -3802,6 +3795,7 @@ mod tests {
             let _guard = KillChild(Arc::clone(&session));
             let (tx, _rx) = channel();
             session.inner.lock().unwrap().live.as_mut().unwrap().turns.push_back(Sink {
+                routine: None,
                 no: 1,
                 asker: None,
                 for_user: true,
@@ -3914,6 +3908,7 @@ mod tests {
                 next_id: 1,
                 grok_state: None,
                 claude_state: None,
+                routine_subs: Vec::new(),
                 turn_id: None,
                 approval: None,
                 pid,

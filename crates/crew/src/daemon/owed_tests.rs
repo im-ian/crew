@@ -216,6 +216,7 @@ fn a_result_goes_to_the_bot_that_asked_whatever_ran_in_between() {
                 }
                 hears_once(&lead, &id, "보고 있어요");
                 assert_eq!(heard(&lead, "[crew progress from:"), 1, "{way}: the work still runs");
+                assert!(waiting_map().get(&lead).is_some_and(|on| on.contains(&id)), "{way}: the asker stopped waiting");
 
                 match way {
                     "send" => send_agent(&id, "이것도").unwrap(),
@@ -223,14 +224,11 @@ fn a_result_goes_to_the_bot_that_asked_whatever_ran_in_between() {
                     "tell" => drop(tell_with(&other, &id, "이것도", false).unwrap()),
                     _ => drop(tell_with(&other, &id, "이것도", true).unwrap()),
                 }
-                // With a subagent out the bot counts as working, so a plain
-                // message waits for its report.
-                let waits = subagent && matches!(way, "send" | "tell");
-                if !waits {
-                    worker.gets("이것도");
-                    worker.answers("이건 했어요");
-                    eventually(SOON, &format!("{way}: no answer in between"), || worker.said("이건 했어요"));
-                }
+                // A subagent out does not hold the message, no more than a
+                // shell does.
+                worker.gets("이것도");
+                worker.answers("이건 했어요");
+                eventually(SOON, &format!("{way}: no answer in between"), || worker.said("이건 했어요"));
                 // In one go, as Claude does: it answers right after the end.
                 worker.print(&[
                     json!({"type":"system","subtype":"task_notification","task_id":"CI 감시","tool_use_id":"kid","status":"completed","summary":"CI"}),
@@ -240,11 +238,6 @@ fn a_result_goes_to_the_bot_that_asked_whatever_ran_in_between() {
                     result("CI 통과했어요"),
                 ]);
                 hears_once(&lead, &id, "CI 통과했어요");
-                if waits {
-                    worker.gets("이것도");
-                    worker.answers("이건 했어요");
-                    worker.sealed("이건 했어요");
-                }
                 if matches!(way, "tell" | "now") {
                     hears_once(&other, &id, "이건 했어요");
                     assert_eq!(heard(&other, "[crew progress from:"), 0, "{way}: its answer is whole");
@@ -257,6 +250,93 @@ fn a_result_goes_to_the_bot_that_asked_whatever_ran_in_between() {
             });
         }
     }
+}
+
+/// Claude answered and only a background subagent is left. The bot rests,
+/// still shows the work, and a new message goes to the same process at once.
+/// Nothing is said to be done, and nothing is closed, until the subagent is.
+#[test]
+fn a_message_goes_to_claude_while_its_subagent_runs() {
+    paths::testing::with_home("sub-idle-send", || {
+        let worker = Worker::new(&[]);
+        let id = worker.id.clone();
+        paths::write_notifications_enabled(true);
+        let done = || crate::notify::times_said(&id, "done");
+        send_agent(&id, "찾아줘").unwrap();
+        worker.gets("찾아줘");
+        worker.print(&[
+            init(),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"kid","name":"Agent","input":{"prompt":"찾아줘","run_in_background":true}}]}}),
+            running(&["찾기"]),
+            says("맡겼어요"),
+            result("맡겼어요"),
+        ]);
+        worker.sealed("맡겼어요");
+        assert_eq!(watch_of(&id), ["찾기"], "the work is not shown");
+        let session = match agents().lock().unwrap().get(&id) {
+            Some(LiveAgent::Headless(session)) => std::sync::Arc::clone(session),
+            _ => panic!("no session"),
+        };
+        assert!(!crate::headless::release_idle(&session), "closed under its subagent");
+
+        send_agent(&id, "그동안 이것도").unwrap();
+        worker.gets("그동안 이것도");
+        worker.answers("그것도 했어요");
+        worker.sealed("그것도 했어요");
+        assert_eq!(watch_of(&id), ["찾기"]);
+        assert_eq!(done(), 0, "done was said while the subagent runs");
+
+        // The CLI's own reply to the report, open when the next message comes.
+        worker.print(&[
+            json!({"type":"system","subtype":"task_notification","task_id":"찾기","tool_use_id":"kid","status":"completed","summary":"찾았어요"}),
+            running(&[]),
+            init(),
+            says("찾았"),
+        ]);
+        eventually(SOON, "the report's turn did not start", || agent_busy(&id).unwrap());
+        send_agent(&id, "하나 더").unwrap();
+        worker.gets_nothing_more("the report's turn still runs");
+        worker.print(&[result("찾았")]);
+        worker.gets("하나 더");
+        worker.answers("마지막이에요");
+        worker.sealed("마지막이에요");
+        assert_eq!(assistant_texts(&id), ["맡겼어요", "그것도 했어요", "찾았", "마지막이에요"]);
+        assert!(watch_of(&id).is_empty());
+        worker.close(&[]);
+    });
+}
+
+/// A routine that skips while its last run goes on still does once that run
+/// only waits on its subagent, whatever the bot was told in between.
+#[test]
+fn a_routine_still_runs_while_its_subagent_does() {
+    paths::testing::with_home("sub-routine", || {
+        let worker = Worker::new(&[]);
+        let id = worker.id.clone();
+        assert!(!fire_routine_with(&id, "점검", "check-a", true).unwrap());
+        worker.gets("check-a");
+        worker.print(&[
+            init(),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"kid","name":"Agent","input":{"prompt":"CI","run_in_background":true}}]}}),
+            running(&["CI"]),
+            says("맡겼어요"),
+            result("맡겼어요"),
+        ]);
+        worker.sealed("맡겼어요");
+        send_agent(&id, "그동안 이것도").unwrap();
+        worker.gets("그동안 이것도");
+        worker.answers("그것도 했어요");
+        worker.sealed("그것도 했어요");
+        assert!(routine_running(&id, "점검"));
+        assert!(!routine_running(&id, "다른 일"));
+        assert!(fire_routine_with(&id, "점검", "check-b", true).unwrap(), "a second run started");
+        worker.print(&[
+            json!({"type":"system","subtype":"task_notification","task_id":"CI","tool_use_id":"kid","status":"completed","summary":"CI"}),
+            running(&[]),
+        ]);
+        eventually(SOON, "the run never ended", || !routine_running(&id, "점검"));
+        worker.close(&[]);
+    });
 }
 
 /// Claude reads the end of a task inside another bot's turn and says nothing

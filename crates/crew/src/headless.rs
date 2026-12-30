@@ -225,6 +225,12 @@ pub fn running_work(session: &HeadlessSession) -> Vec<Watch> {
     listed_work(&inner)
 }
 
+/// A subagent that routine `name` started is still out, on a CLI that rests
+/// while it runs.
+pub(crate) fn routine_subagent_out(session: &HeadlessSession, name: &str) -> bool {
+    session.inner.lock().is_ok_and(|inner| live::routine_subagent_out(&inner, name))
+}
+
 /// The work `running_work` would report, without taking the session lock.
 /// A turn can already be over: the reply went out, and this is what the
 /// "waiting on N background task" line is about.
@@ -2551,9 +2557,10 @@ struct TurnOutcome {
     compact_at: Option<u64>,
     /// What the CLI still ran after its reply when it exited.
     watched: Vec<String>,
-    /// A Claude subagent this turn started has not reported yet. The bot stays
+    /// A grok subagent this turn started has not reported yet. The bot stays
     /// working, and goes idle when that report arrives. A background task does
-    /// not: the process staying up is not work.
+    /// not: the process staying up is not work. Claude kept up between turns
+    /// takes the next prompt while its subagents run, so they do not count.
     subagents: bool,
 }
 
@@ -3066,6 +3073,11 @@ fn end_turn_early(session: &HeadlessSession, generation: u64, turn: u64, backgro
         }
         if inner.status == AgentStatus::Working && !background {
             inner.status = AgentStatus::Idle;
+            // With the idle frame, or it reads as done for a moment.
+            let running = live::running(&inner);
+            if !running.is_empty() {
+                inner.watch = running;
+            }
         }
         inner.seq += 1;
         inner.status == AgentStatus::Blocked
