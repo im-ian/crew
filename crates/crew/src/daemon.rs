@@ -14996,6 +14996,16 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         )
     }
 
+    /// `hold_when`, on a CLI that begins to answer first ("시작할게요"). Cut off
+    /// after that, the prompt was heard and does not go again.
+    fn begin_then_hold_when(log: &std::path::Path, needle: &str) -> String {
+        format!(
+            "printf '%s|' \"$last\" >> '{}'\ncase \"$last\" in *{needle}*) printf '%s\\n' '{}'; exec sleep 60 ;; esac",
+            log.display(),
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"시작할게요"}]}}"#
+        )
+    }
+
     /// Four lines already joined into one prompt, and the CLI has written
     /// nothing. Stop puts each line back, still waiting, and does not start
     /// them again. The next line the user types leaves with them.
@@ -19164,7 +19174,8 @@ fi"#,
             let waiting = crate::transcript::messages(&bot).into_iter().find(|m| m.text == "줄 선 말").unwrap();
             send_queued_now(&bot, &waiting.id).unwrap();
             assert_eq!(card_state(&bot, &id).state, crate::protocol::ChoiceState::Pending);
-            eventually(Duration::from_secs(20), "the line never ran", || count() == before + 2);
+            // The turn it cut off may go on right after it, when it was unheard.
+            eventually(Duration::from_secs(20), "the line never ran", || count() >= before + 2);
             assert!(prompts().contains("카드는 그대로 열려 있어요: 지울까요?"), "{}", prompts());
             clear_inbox(&bot);
             remove_agent(&bot).unwrap();
@@ -19266,7 +19277,8 @@ fi"#,
             let (id, _rx) = start_ask(&bot, &one_ask("올릴까요?")).unwrap();
             tell_with("user", &bot, "이것부터 해", true).unwrap();
             assert_eq!(card_state(&bot, &id).state, crate::protocol::ChoiceState::Closed);
-            eventually(Duration::from_secs(10), "the tell never ran", || count() == 4);
+            // The turn it cut off was unheard, so that goes on right after it.
+            eventually(Duration::from_secs(10), "the tell never ran", || count() >= 4);
             let next = prompts().split("=====").nth(3).unwrap().to_string();
             assert!(next.contains("질문 카드가 닫혔어요: 올릴까요?") && next.contains("이것부터 해"), "{next}");
             clear_inbox(&bot);
@@ -19638,10 +19650,12 @@ fi"#,
         paths::testing::with_home("answer-now", || {
             let bot = test_id("answernow");
             let log = paths::home_dir().join("prompts");
-            fake_bot_running(&bot, &hold_when(&log, "일해"));
+            fake_bot_running(&bot, &begin_then_hold_when(&log, "일해"));
             wait_idle(&bot);
             send_agent(&bot, "일해").unwrap();
-            eventually(Duration::from_secs(10), "the turn did not start", || agent_busy(&bot).unwrap_or(false));
+            // Unheard, it would go again after the answer, and one sent on a new
+            // session has the answer in its recap: the count below is off then.
+            eventually(Duration::from_secs(10), "the turn did not start", || told(&bot, "시작할게요"));
             let ask = AskQuestion {
                 question: "어느 쪽으로 갈까요?".into(),
                 options: vec!["A".into(), "B".into()],
