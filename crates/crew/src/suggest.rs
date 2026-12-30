@@ -13,26 +13,45 @@ fn store() -> &'static Mutex<HashMap<String, String>> {
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn pending() -> &'static Mutex<HashMap<String, String>> {
-    static PENDING: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+/// The suggestions of the reply being written, oldest first.
+fn pending() -> &'static Mutex<HashMap<String, Vec<String>>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Text of the reply being written, before its markers are taken off: keep
-/// the suggestion until the reply is sealed. `whole` is the reply so far
-/// (it replaces what was seen), else it is a piece that adds to it.
+/// the suggestions until the reply is sealed. `whole` is the reply so far
+/// (it replaces what was seen), else it is lines that add to it. A line must
+/// be whole here: one cut in two says nothing in either half.
 pub fn see(agent: &str, raw: &str, whole: bool) {
-    let found = crate::rows::next_say(raw);
+    let found = crate::rows::next_says(raw);
     if let Ok(mut m) = pending().lock() {
-        match found {
-            Some(words) => {
-                m.insert(agent.to_string(), words);
-            }
-            None if whole => {
-                m.remove(agent);
-            }
-            None => {}
+        let seen = m.entry(agent.to_string()).or_default();
+        if whole {
+            seen.clear();
         }
+        seen.extend(found);
+        if seen.is_empty() {
+            m.remove(agent);
+        }
+    }
+}
+
+/// `raw`, the end of the reply being written, was taken back.
+pub fn unsee(agent: &str, raw: &str) {
+    let gone = crate::rows::next_says(raw).len();
+    if let Ok(mut m) = pending().lock() {
+        if let Some(seen) = m.get_mut(agent) {
+            seen.truncate(seen.len().saturating_sub(gone));
+        }
+    }
+}
+
+/// The reply ended with no row of its own to seal: a marker was all of it, or
+/// all that came after a question card.
+pub fn on_no_reply(agent: &str) {
+    if pending().lock().is_ok_and(|m| m.get(agent).is_some_and(|seen| !seen.is_empty())) {
+        on_reply(agent, "");
     }
 }
 
@@ -49,7 +68,7 @@ pub fn forget(agent: &str) {
 /// A sealed reply: remember the suggestion it carried (`raw` when its
 /// markers are still on it, else what `see` took), or forget the old one.
 pub fn on_reply(agent: &str, raw: &str) {
-    let seen = pending().lock().ok().and_then(|mut m| m.remove(agent));
+    let seen = pending().lock().ok().and_then(|mut m| m.remove(agent)?.pop());
     let found = crate::rows::next_say(raw)
         .or(seen)
         .filter(|_| crate::paths::next_suggest());

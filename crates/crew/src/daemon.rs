@@ -26403,6 +26403,43 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
         wait_idle(id);
     }
 
+    /// Claude and grok stream a reply a few letters at a time, and Claude sends
+    /// it whole once more. The bot's next line reaches the list that way too.
+    #[cfg(unix)]
+    #[test]
+    fn a_streamed_next_line_reaches_the_list() {
+        paths::testing::with_home("next-stream", || {
+            let pieces = ["끝냈", "어요.\\n\\n[crew", " next: 머지", "해줘]"];
+            let suggested = |id: &str| list_agents().into_iter().find(|a| a.id == id).and_then(|a| a.suggest);
+            let [claude, grok] = ["claude", "grok"].map(test_id);
+
+            let mut lines = vec![r#"{"type":"system","subtype":"init","session_id":"s1"}"#.to_string()];
+            lines.extend(pieces.map(|text| {
+                format!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{text}"}}}}}}"#)
+            }));
+            lines.push(format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{}"}}]}}}}"#, pieces.concat()));
+            lines.push(r#"{"type":"result","subtype":"success","is_error":false,"result":""}"#.into());
+            fake_bot(&claude, &lines.join("\n"));
+
+            let mut lines: Vec<String> = pieces.map(|text| format!(r#"{{"type":"text","data":"{text}"}}"#)).to_vec();
+            lines.push(r#"{"type":"end","stopReason":"end_turn"}"#.into());
+            let bin = write_fake_cli(&paths::home_dir(), "grok", &format!("cat <<'EOF'\n{}\nEOF\n", lines.join("\n")));
+            let cwd = Some(paths::home_dir().display().to_string());
+            insert_spawned_agent(AgentConfig::new(grok.clone(), grok.clone(), grok_per_turn(&bin), cwd)).unwrap();
+
+            for id in [&claude, &grok] {
+                wait_idle(id);
+                send_agent(id, "해 줘").unwrap();
+                wait_idle(id);
+                eventually(Duration::from_secs(5), "no answer", || told(id, "끝냈어요."));
+                assert_eq!(suggested(id).as_deref(), Some("머지해줘"), "{id}");
+                let listed = list_agents().into_iter().find(|a| a.id == *id).unwrap();
+                assert_eq!(listed.preview.as_deref(), Some("끝냈어요."), "{id}");
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
     /// Each prompt `id`'s stand-in CLI got, oldest first.
     fn prompts_got(logs: &std::path::Path, id: &str) -> Vec<String> {
         fs::read_to_string(logs.join(id))
