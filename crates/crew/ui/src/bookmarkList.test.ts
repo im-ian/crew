@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bookmarkDay, shownBookmarks } from "./bookmarkList";
+import { bookmarkDay, previewWords, shownBookmarks } from "./bookmarkList";
 import type { AgentInfo, BookmarkItem } from "./types";
 
 const item = (agent: string, id: string, ts: number): BookmarkItem =>
@@ -11,6 +11,14 @@ describe("the bookmark list", () => {
     const items = [item("a", "old", 1), item("b", "new", 3), item("a", "off", 2), item("gone", "x", 4)];
     const shown = shownBookmarks(items, [bot("a", ["old"]), bot("b", ["new"])]);
     expect(shown.map((i) => i.id)).toEqual(["new", "old"]);
+  });
+
+  it("takes the markdown marks off a preview, cut ones too", () => {
+    expect(previewWords("`a → b` 로 **바꿨어요**. [문서](https://x.dev)")).toBe("a → b 로 바꿨어요. 문서");
+    expect(previewWords("## 결과 다 됐어요. ### 다음 - 확인")).toBe("결과 다 됐어요. 다음 - 확인");
+    expect(previewWords("**긴 굵은 글 `코드…")).toBe("긴 굵은 글 코드…");
+    expect(previewWords("보기 [문서](https://x.dev/very/lo…")).toBe("보기 문서…");
+    expect(previewWords("#924 는 issue_id 그대로")).toBe("#924 는 issue_id 그대로");
   });
 
   it("splits the days at midnight", () => {

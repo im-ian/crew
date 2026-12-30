@@ -862,6 +862,8 @@ export type BookmarkItem = {
   /** The attachment's file name and, for a picture, where it is on disk. */
   name?: string;
   path?: string;
+  /** The bookmark is the message's card; its `preview` is the title. */
+  card?: "question" | "secret" | "approval";
   /** The one part of the message that is bookmarked; absent for its words. */
   part?: { kind: "image"; path: string } | { kind: "card" };
 };

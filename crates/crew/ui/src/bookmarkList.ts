@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { plainText } from "./reply";
 import type { AgentInfo, BookmarkItem } from "./types";
 
 /** What the list keeps while the app runs, so going back is where it was left. */
@@ -23,6 +24,17 @@ export function shownBookmarks(
 ): BookmarkItem[] {
   const kept = new Map(agents.map((a) => [a.id, new Set(a.bookmarks)]));
   return items.filter((i) => kept.get(i.agent)?.has(i.id)).sort((a, b) => b.ts - a.ts);
+}
+
+/**
+ * A preview without its markdown marks. The daemon folds it to one line and
+ * may cut it, so heading marks sit mid-line and a mark can lose its pair.
+ */
+export function previewWords(preview: string): string {
+  let words = preview.replace(/(^|\s)#{2,6}\s+/g, "$1");
+  if (preview.endsWith("…")) words = words.replace(/!?\[([^\]]*)\]\([^)]*…$/, "$1…");
+  words = plainText(words);
+  return preview.endsWith("…") ? words.replace(/\*\*|~~|`/g, "") : words;
 }
 
 export type BookmarkDay = "today" | "yesterday" | "earlier";

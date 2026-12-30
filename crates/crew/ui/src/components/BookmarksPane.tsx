@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { bookmarkDay, type BookmarkDay, type BookmarkMemo } from "../bookmarkList";
+import { bookmarkDay, previewWords, type BookmarkDay, type BookmarkMemo } from "../bookmarkList";
 import { BotLabelProvider } from "../BotLabelContext";
 import { listStamp, messageClockParts } from "../clock";
 import { Bookmark, FileText, ImageIcon, Menu, Search } from "../icons";
@@ -28,6 +28,12 @@ const DAY_KEYS = {
   today: "archive.day.today",
   yesterday: "bookmark.yesterday",
   earlier: "archive.day.older",
+} as const;
+
+const CARD_KEYS = {
+  question: "bookmark.card.question",
+  approval: "bookmark.card.approval",
+  secret: "bookmark.card.secret",
 } as const;
 
 export function BookmarksPane({
@@ -63,7 +69,7 @@ export function BookmarksPane({
     (item) =>
       (!bot || item.agent === bot) &&
       (!needle ||
-        [nameOf(item.agent), mentionText(item.preview, agents, groups), item.name ?? ""].some((s) =>
+        [nameOf(item.agent), mentionText(previewWords(item.preview), agents, groups), item.name ?? ""].some((s) =>
           s.toLocaleLowerCase().includes(needle),
         )),
   );
@@ -122,7 +128,7 @@ export function BookmarksPane({
     const key = `${item.agent}:${item.id}:${item.part ? JSON.stringify(item.part) : ""}`;
     const picture =
       item.attachment === "image" && item.path && !noPicture.includes(key) ? item.path : null;
-    const kind = item.attachment === "image" ? t("bookmark.image") : t("archive.files");
+    const kind = item.attachment === "image" ? t("thread.picture") : t("archive.files");
     return (
       <li key={key} className="bm-row">
         <button type="button" className="bm-open" onClick={() => onOpen(item.agent, item.id)}>
@@ -143,11 +149,12 @@ export function BookmarksPane({
                 {stamp(item.ts, day)}
               </time>
             </span>
-            {item.preview ? (
+            {item.preview || item.card ? (
               <span className="bm-preview">
                 {item.mine ? <span className="bm-me">{t("thread.you")}</span> : null}
+                {item.card ? <span className="bm-me">{t(CARD_KEYS[item.card])}</span> : null}
                 <BotLabelProvider viewer={item.agent}>
-                  <MentionRunsView runs={mentionRuns(item.preview, agents, groups)} />
+                  <MentionRunsView runs={mentionRuns(previewWords(item.preview), agents, groups)} />
                 </BotLabelProvider>
               </span>
             ) : (

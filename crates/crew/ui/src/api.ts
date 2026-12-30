@@ -357,12 +357,12 @@ export const api = {
   /** Bookmarks a message or one part of it, or takes that bookmark off. */
   setBookmark: (agent: string, id: string, on: boolean, part?: BookmarkPart) =>
     invoke<void>("set_bookmark", { agent, id, on, part }),
+  /** Every live chat's bookmarked messages. */
+  bookmarks: () => invoke<BookmarkItem[]>("bookmarks"),
   /**
    * How far each chat has been read, on any device (the window or a paired
    * phone), by chat key. A device keeps its own copy too; the later wins.
    */
-  /** Every live chat's bookmarked messages. */
-  bookmarks: () => invoke<BookmarkItem[]>("bookmarks"),
   readMarks: () => invoke<Record<string, number>>("get_read_marks"),
   /** Move a chat's shared read mark forward. It never moves back. */
   markRead: (key: string, ts: number) => invoke<number>("mark_read", { key, ts }),
