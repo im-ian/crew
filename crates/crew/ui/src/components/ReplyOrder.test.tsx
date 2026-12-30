@@ -56,8 +56,8 @@ function draw(message: ChatMessage, streaming = false) {
 
 /** What the reply draws, top to bottom. */
 function drawn(): string[] {
-  return [...host.querySelectorAll('[data-msg-id="r1"] .channel-msg > :is(.msg-media, .bubble-stack)')].map((block) =>
-    block.classList.contains("msg-media")
+  return [...host.querySelectorAll('[data-msg-id="r1"] .channel-msg > :is(.media-row, .bubble-stack)')].map((block) =>
+    block.classList.contains("media-row")
       ? `그림 ${block.querySelectorAll("img").length}`
       : [...block.querySelectorAll(".bubble")]
           .map((bubble) => {
@@ -79,7 +79,7 @@ describe("pictures in a bot's reply", () => {
     expect(drawn()).toEqual(["그림 1", "설명"]);
     const quote = host.querySelector('[data-msg-id="r1"] .reply-quotes')!;
     expect(quote.classList.contains("is-alone")).toBe(true);
-    expect(quote.nextElementSibling?.classList.contains("msg-media")).toBe(true);
+    expect(quote.nextElementSibling?.classList.contains("media-row")).toBe(true);
   });
 
   it("put the rating on the last words, not on a picture", () => {

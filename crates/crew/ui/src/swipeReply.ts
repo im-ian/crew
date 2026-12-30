@@ -53,7 +53,7 @@ export function replyRow(el: EventTarget | null): SwipeRow | null {
   const row = el.closest<HTMLElement>(".bubble-row");
   if (!row) return null;
   const reply = row.querySelector<HTMLElement>(":scope > .msg-actions .reply-btn");
-  const bubble = row.querySelector<HTMLElement>(":scope > .bubble, :scope > .dots-clip");
+  const bubble = row.querySelector<HTMLElement>(":scope > .bubble, :scope > .dots-clip, :scope > .msg-media");
   const bookmark = row.querySelector<HTMLElement>(":scope > .msg-actions .bookmark-btn");
   return reply && bubble ? { row, bubble, reply, bookmark } : null;
 }
@@ -67,7 +67,9 @@ const OWN_SIDEWAYS = ".choice-stack, .md-gallery, [data-no-rail-swipe], input, t
  * that can scroll keeps the whole gesture, at its end too.
  */
 export function keepsSideways(el: Element): boolean {
-  if (el.closest(OWN_SIDEWAYS)) return true;
+  const own = el.closest(OWN_SIDEWAYS);
+  // A chat's picture group has its buttons and does not scroll: it is swiped as a balloon.
+  if (own && !(own.matches(".md-gallery") && own.closest(".media-row"))) return true;
   for (let n: Element | null = el; n; n = n.parentElement) {
     if (n.scrollWidth <= n.clientWidth + 1) continue;
     const x = getComputedStyle(n).overflowX;
