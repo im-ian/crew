@@ -3,6 +3,37 @@
 
 use std::process::Command;
 
+/// CPU time `pid` has used so far, itself and not its children. `None` when
+/// it is gone or this system does not say.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc points at the `mach2` crate for these two.
+pub fn cpu_time(pid: u32) -> Option<std::time::Duration> {
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: both calls fill the struct they are given.
+    let failed = unsafe {
+        libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V4, &mut info as *mut _ as *mut libc::rusage_info_t) != 0
+            || libc::mach_timebase_info(&mut base) != 0
+    };
+    if failed || base.denom == 0 {
+        return None;
+    }
+    // The kernel counts in ticks of its own clock, 1 ns only on Intel.
+    let ticks = u128::from(info.ri_user_time) + u128::from(info.ri_system_time);
+    let nanos = ticks * u128::from(base.numer) / u128::from(base.denom);
+    Some(std::time::Duration::from_nanos(nanos as u64))
+}
+
+#[cfg(windows)]
+pub fn cpu_time(pid: u32) -> Option<std::time::Duration> {
+    super::job::cpu_time(pid)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn cpu_time(_pid: u32) -> Option<std::time::Duration> {
+    None
+}
+
 /// Starting a process that macOS holds responsible for itself.
 ///
 /// macOS judges what a process may reach (the local network, folders) by the

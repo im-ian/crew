@@ -2411,7 +2411,7 @@ fn route(session: &Arc<HeadlessSession>, serial: u64, proto: Proto, line: String
     let v = serde_json::from_str::<Value>(line.trim()).ok();
     match (proto, v.as_ref()) {
         // Claude's answer to a stop's interrupt, ahead of the stopped turn's
-        // `result`. It is no turn's line.
+        // `result`, or to `shows_life`. It is no turn's line.
         (Proto::Claude, Some(v))
             if v.get("type").and_then(Value::as_str) == Some("control_response") =>
         {
@@ -2925,6 +2925,56 @@ pub(super) fn stop(
     // The CLI ends the stopped turn at once. One that does not is stuck, and
     // goes as a stop took it before.
     arm_stop_wait(session, wait);
+}
+
+/// CPU time within one `shows_life` that says the CLI is at work. An idle or
+/// blocked one uses next to none. It is small because a loaded machine gives
+/// a CLI little: one reading a 200 MB session got 20 ms a second.
+const LIFE_CPU: Duration = Duration::from_millis(50);
+
+/// Whether a Claude that has said nothing to the prompt is alive, and how it
+/// shows. It answers a control request at once even with a turn running or
+/// the prompt held back, as long as its event loop turns. While it reads a
+/// long session it cannot answer, but uses CPU. Waits up to `wait`, less when
+/// it shows or `waiting` turns false.
+///
+/// The other CLIs are not asked: their limit passes, as it always did.
+pub(super) fn shows_life(session: &HeadlessSession, wait: Duration, waiting: &dyn Fn() -> bool) -> Option<&'static str> {
+    let start = Instant::now();
+    let process = session.inner.lock().ok().and_then(|inner| {
+        let live = inner.live.as_ref().filter(|live| live.proto == Proto::Claude)?;
+        Some((Arc::clone(&live.stdin), Arc::clone(&live.lines), live.pid))
+    });
+    let Some((stdin, lines, pid)) = process else {
+        std::thread::sleep(wait);
+        return None;
+    };
+    let seen = lines.load(Ordering::Relaxed);
+    let used = crate::sys::proc::cpu_time(pid);
+    let request = serde_json::json!({
+        "type": "control_request",
+        "request_id": format!("crew-alive-{}", STOP_ID.fetch_add(1, Ordering::Relaxed)),
+        "request": { "subtype": "mcp_status" },
+    })
+    .to_string();
+    // On a thread of its own: a stuck CLI may leave its stdin full, and the
+    // write ends only when the process goes.
+    let _ = std::thread::Builder::new()
+        .name(format!("crew-alive-{}", session.id))
+        .spawn(move || {
+            let _ = write_line(&stdin, &request);
+        });
+    while start.elapsed() < wait && waiting() {
+        if lines.load(Ordering::Relaxed) != seen {
+            return Some("answers");
+        }
+        let now = crate::sys::proc::cpu_time(pid);
+        if now.zip(used).is_some_and(|(now, used)| now.saturating_sub(used) >= LIFE_CPU) {
+            return Some("is at work");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
 }
 
 /// How long a stopped turn has to close before its process goes.
@@ -3609,9 +3659,15 @@ mod tests {
     /// A resident process sitting idle, with the session the next message resumes.
     #[cfg(unix)]
     fn idle_sleep(session_id: &str) -> (Arc<HeadlessSession>, u32) {
+        idle_process(session_id, "exec sleep 60")
+    }
+
+    /// `idle_sleep`, running the shell `script`.
+    #[cfg(unix)]
+    fn idle_process(session_id: &str, script: &str) -> (Arc<HeadlessSession>, u32) {
         use std::os::unix::process::CommandExt;
-        let mut child = std::process::Command::new("sleep")
-            .arg("60")
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", script])
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -3684,6 +3740,28 @@ mod tests {
         assert!(super::super::has_exited(pid), "the resting CLI is still running");
         // The close runs on its own thread and drops the process after this.
         std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// Reading a long session, Claude answers nothing but uses CPU. One that
+    /// does neither shows no life, and its limit is waited out.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_silent_process_shows_life_by_the_cpu_it_uses() {
+        let (busy, _) = idle_process("sess-1", "while :; do :; done");
+        let _busy = KillChild(Arc::clone(&busy));
+        assert_eq!(shows_life(&busy, Duration::from_secs(60), &|| true), Some("is at work"));
+
+        let (stuck, _) = idle_sleep("sess-2");
+        let _stuck = KillChild(Arc::clone(&stuck));
+        // The shell has become the sleep by then.
+        std::thread::sleep(Duration::from_millis(500));
+        let start = Instant::now();
+        assert_eq!(shows_life(&stuck, Duration::from_secs(1), &|| true), None);
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        // The turn is over: nobody waits for the answer.
+        let start = Instant::now();
+        assert_eq!(shows_life(&stuck, Duration::from_secs(60), &|| false), None);
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[cfg(unix)]
