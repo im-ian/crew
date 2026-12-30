@@ -37,7 +37,7 @@ import type {
 } from "../types";
 import { resolveFace } from "../avatar";
 import { botTint } from "../botTint";
-import { isMediaBlock, splitBubbles } from "../bubbles";
+import { bubbleRuns, isMediaBlock, splitBubbles } from "../bubbles";
 import { chatAlbum, mediaKey, partKey, PictureAlbumProvider, proseKey } from "../pictureAlbum";
 import { messageDefinitions } from "../markdown";
 import { displayWho, noteRef, subagentFace } from "../peek";
@@ -2079,11 +2079,10 @@ function IncomingView({
   const raw = dots.show ? [...splitBubbles(body), ""] : splitBubbles(body);
   // While its CLI folds the conversation, the wait dots say so.
   const compacting = caret && !!agent?.compacting;
-  const media = raw.filter((part) => isMediaBlock(part));
   const parts = raw.filter((part) => !isMediaBlock(part));
   // The quote opens the first balloon, so it reads as part of this answer.
-  // A picture comes before the balloons, so then the quote stands above it.
-  const quoteInside = !!replies.length && !media.length && parts.length > 0 && !pendingAsk;
+  // When a picture opens the reply, the quote stands above it.
+  const quoteInside = !!replies.length && parts.length > 0 && !isMediaBlock(raw[0]) && !pendingAsk;
   // 👍 👎 go on a finished bot reply, on its last balloon with words.
   let rateAt = -1;
   if (m.role === "assistant" && agent && !caret && !queued && !m.choice) {
@@ -2152,32 +2151,34 @@ function IncomingView({
         {!quoteInside ? (
           <ReplyQuotes replies={replies} agents={agents} whoOf={quoteWho} onJump={onJump} alone marksAgent={agent?.id} />
         ) : null}
-        {media.length ? (
-          <div className="msg-media">
-            {media.map((part, i) => (
-              <MdBody
-                key={m.id + "-media-" + i}
-                className="md"
-                text={part}
-                defs={defs}
-                agents={agents}
-                onMention={onSelectAgent}
-                baseDir={workDir(agent)}
-                albumKey={mediaKey(m.id, i)}
-                marksAgent={agent?.id}
-              />
-            ))}
-          </div>
-        ) : null}
-        {parts.length && !pendingAsk ? (
-          <div className="bubble-stack">
-          {parts.map((part, i) => {
+        {bubbleRuns(raw).map((run) =>
+          run.media ? (
+            <div className="msg-media" key={m.id + "-media-" + run.at}>
+              {run.parts.map((part, j) => (
+                <MdBody
+                  key={m.id + "-media-" + (run.at + j)}
+                  className="md"
+                  text={part}
+                  defs={defs}
+                  agents={agents}
+                  onMention={onSelectAgent}
+                  baseDir={workDir(agent)}
+                  albumKey={mediaKey(m.id, run.at + j)}
+                  marksAgent={agent?.id}
+                />
+              ))}
+            </div>
+          ) : pendingAsk ? null : (
+            <div className="bubble-stack" key={m.id + "-words-" + run.at}>
+          {run.parts.map((part, j) => {
+            // `i` counts words across the reply; the corners go by this stack.
+            const i = run.at + j;
             const last = i === parts.length - 1;
             const stack =
-              parts.length > 1
-                ? i === 0
+              run.parts.length > 1
+                ? j === 0
                   ? " stack-first"
-                  : last
+                  : j === run.parts.length - 1
                     ? " stack-last"
                     : " stack-mid"
                 : "";
@@ -2258,8 +2259,9 @@ function IncomingView({
               </div>
             );
           })}
-          </div>
-        ) : null}
+            </div>
+          ),
+        )}
         {queued ? <QueueWait /> : null}
         {m.choice && !routed ? (
           <ChoiceCard

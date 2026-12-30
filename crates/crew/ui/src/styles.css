@@ -3486,7 +3486,8 @@ button.channel-who:hover {
   align-self: flex-end;
 }
 .msg-media + .bubble-row,
-.msg-media + .bubble-stack { margin-top: var(--space-6); }
+.msg-media + .bubble-stack,
+.bubble-stack + .msg-media { margin-top: var(--space-6); }
 /* A sent picture's notes sit in the balloon under it. The count is only for marks with no words. */
 .region-count { pointer-events: none; }
 .region-count > span,

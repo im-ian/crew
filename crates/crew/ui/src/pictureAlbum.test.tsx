@@ -23,7 +23,7 @@ function msg(partial: Partial<ChatMessage> & Pick<ChatMessage, "id" | "text">): 
 const none = { agents: [] as AgentInfo[], current: null, sideNotes: false };
 
 describe("chat album", () => {
-  it("lists pictures in message order, media blocks before the words, and skips video", () => {
+  it("lists pictures in message order, as the thread paints them, and skips video", () => {
     const album = chatAlbum(
       [
         msg({
@@ -41,8 +41,8 @@ describe("chat album", () => {
     );
     expect(album.shots.map((shot) => shot.src)).toEqual([
       "https://example.com/a.png",
-      "https://example.com/d.png",
       "https://example.com/c.png",
+      "https://example.com/d.png",
     ]);
   });
 
