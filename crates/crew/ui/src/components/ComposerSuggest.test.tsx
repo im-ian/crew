@@ -186,6 +186,19 @@ describe("sending the suggestion", () => {
     expect(onSend).toHaveBeenCalledTimes(1);
   });
 
+  it("does not come back into the box emptied by words of the user's own", async () => {
+    // The list still says the bot is idle with the old suggestion for a moment.
+    device(false);
+    const { box, onSend } = composer();
+    type(box, "그 전에 이것부터");
+    await act(async () => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect((onSend.mock.calls[0] as unknown[])?.[0]).toBe("그 전에 이것부터");
+    expect(box.getAttribute("data-placeholder")).not.toBe("머지해줘");
+    expect(sendButton().disabled).toBe(true);
+  });
+
   it("is not offered while a picture is open, so the empty box does not send it as a reply", () => {
     device(false);
     act(() => setPreviewSubject({ name: "1.png", ref: "1.png" }));

@@ -3,8 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../LocaleContext";
-import type { AgentInfo } from "../types";
-import { BookmarkButton, BookmarkMark, BookmarkProvider } from "./Bookmarks";
+import type { AgentInfo, BookmarkPart } from "../types";
+import { BOOKMARK_MOVE_MS, BookmarkButton, BookmarkMark, BookmarkProvider } from "./Bookmarks";
 import { BubbleMenu } from "./BubbleMenu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -157,5 +157,114 @@ describe("bookmarks on a balloon", () => {
     document.getSelection()!.selectAllChildren($(".bubble"));
     expect(rightClick($(".bubble"))).toBe(false);
     expect(rows()).toHaveLength(0);
+  });
+});
+
+describe("how a bookmark moves", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const mark = () => document.querySelector<HTMLElement>(".bookmark-mark");
+  const moving = () => [...document.querySelectorAll(".bookmark-in, .bookmark-out")].length;
+  const press = () => act(() => $(".bookmark-btn").click());
+  const wait = () => act(() => void vi.advanceTimersByTime(BOOKMARK_MOVE_MS));
+
+  it("stays still for a chat opened or a change from another device", () => {
+    show(["m1"]);
+    expect(moving()).toBe(0);
+    show([]);
+    expect(mark()).toBeNull();
+    show(["m1"]);
+    expect(moving()).toBe(0);
+  });
+
+  it("pops the mark and the button the user pressed, once", () => {
+    show();
+    press();
+    show(["m1"]);
+    expect(mark()!.classList.contains("bookmark-in")).toBe(true);
+    expect($(".bookmark-btn").classList.contains("bookmark-in")).toBe(true);
+    expect(mark()!.classList.contains("is-late")).toBe(false);
+    wait();
+    expect(mark()).not.toBeNull();
+    expect(moving()).toBe(0);
+  });
+
+  it("holds the mark back while a swiped balloon swings home", () => {
+    show();
+    $(".bookmark-btn").dataset.swiped = "";
+    press();
+    show(["m1"]);
+    expect(mark()!.classList.contains("is-late")).toBe(true);
+    expect($(".bookmark-btn").dataset.swiped).toBeUndefined();
+  });
+
+  it("drains a mark the user takes off, then removes it", () => {
+    show(["m1"]);
+    press();
+    show([]);
+    expect(mark()!.classList.contains("bookmark-out")).toBe(true);
+    expect(mark()!.getAttribute("aria-hidden")).toBe("true");
+    wait();
+    expect(mark()).toBeNull();
+    show(["m1"]);
+    expect(moving()).toBe(0);
+  });
+
+  it("does not pop again when a save is refused", () => {
+    show();
+    press();
+    show(["m1"]);
+    show([]);
+    expect(mark()).toBeNull();
+    expect(moving()).toBe(0);
+    wait();
+    show(["m1"]);
+    press();
+    show([]);
+    show(["m1"]);
+    expect(mark()).not.toBeNull();
+    expect(moving()).toBe(0);
+  });
+});
+
+describe("the words, the card and a picture of one message", () => {
+  const card: BookmarkPart = { kind: "card" };
+  const picture: BookmarkPart = { kind: "image", path: "/tmp/한 글 1.png" };
+  const parts = [["words", undefined], ["card", card], ["picture", picture]] as const;
+
+  const draw = (on: readonly (BookmarkPart | undefined)[]) =>
+    act(() =>
+      root.render(
+        <LocaleProvider>
+          <BookmarkProvider
+            agent={{
+              id: "dev",
+              bookmarks: on.includes(undefined) ? ["m1"] : [],
+              bookmarked_parts: on.filter((p): p is BookmarkPart => !!p).map((part) => ({ id: "m1", part })),
+            } as unknown as AgentInfo}
+            onSet={onSet}
+          >
+            {parts.map(([name, part]) => (
+              <div key={name} data-part={name}>
+                <BookmarkMark id="m1" part={part} />
+                <BookmarkButton id="m1" part={part} />
+              </div>
+            ))}
+          </BookmarkProvider>
+        </LocaleProvider>,
+      ),
+    );
+
+  it.each(parts)("pressing the %s moves and marks that one alone", (name, part) => {
+    draw([]);
+    act(() => $(`[data-part="${name}"] .bookmark-btn`).click());
+    expect(onSet).toHaveBeenLastCalledWith("m1", true, part);
+    draw([part]);
+    for (const [other] of parts) {
+      const moved = document.querySelectorAll(`[data-part="${other}"] .bookmark-in`).length;
+      const marks = document.querySelectorAll(`[data-part="${other}"] .bookmark-mark`).length;
+      expect([other, moved, marks]).toEqual(other === name ? [other, 2, 1] : [other, 0, 0]);
+    }
   });
 });

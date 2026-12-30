@@ -163,7 +163,16 @@ export function startPull({ row, bubble, reply, bookmark }: SwipeRow, inside: bo
     watch.disconnect();
     const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     slide(still ? "none" : "transform 0.32s cubic-bezier(0.2, 1.4, 0.4, 1)", "");
-    icon.style.opacity = "0";
+    const press = act === "reply" ? reply : bookmark;
+    const acts = fire && armed && alive() && !!press?.isConnected;
+    if (acts && act === "add") {
+      // The circle shows the save itself. It goes home with the balloon's end,
+      // no further than the chat's edge; at once where motion is reduced.
+      const home = bubble.offsetLeft + bubble.offsetWidth + ARROW_GAP;
+      icon.classList.add("is-saved");
+      icon.style.translate = `${Math.min(home, arrowReach(row).max) - (parseFloat(icon.style.left) || 0)}px 0`;
+      press!.dataset.swiped = "";
+    } else icon.style.opacity = "0";
     row.classList.remove("is-swiping");
     tidying.set(
       row,
@@ -172,8 +181,7 @@ export function startPull({ row, bubble, reply, bookmark }: SwipeRow, inside: bo
         riders.forEach((el) => (el.style.transition = ""));
       }, 340),
     );
-    const press = act === "reply" ? reply : bookmark;
-    if (fire && armed && alive() && press?.isConnected) press.click();
+    if (acts) press!.click();
   };
   // A reply still being written can swap its balloon out from under the pull.
   const watch = new MutationObserver(() => {

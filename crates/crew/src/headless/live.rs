@@ -2648,7 +2648,7 @@ fn run_unprompted(session: Arc<HeadlessSession>, own: OwnTurn, floor: OwnFloor) 
             } else {
                 // Before the row seals: an error is no answer to the asker.
                 crate::daemon::note_turn_failed(&session.id, true);
-                crate::transcript::on_assistant_delta(&session.id, &err);
+                crate::transcript::on_turn_error(&session.id, &err);
             }
         }
     }
