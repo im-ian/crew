@@ -1855,7 +1855,7 @@ fn show_outcome_error(session: &Arc<HeadlessSession>, outcome: &TurnOutcome) {
             // Marked before the row seals, so the bot that asked hears it
             // failed rather than getting the error as its answer.
             crate::daemon::note_turn_failed(&session.id, true);
-            crate::transcript::on_assistant_delta(&session.id, &err);
+            crate::transcript::on_turn_error(&session.id, &err);
         }
     }
 }
@@ -1865,7 +1865,7 @@ fn show_spawn_error(session: &Arc<HeadlessSession>, err: &anyhow::Error) {
     let cleaned = strip_tui_noise(&msg);
     if !cleaned.is_empty() {
         crate::daemon::note_turn_failed(&session.id, true);
-        crate::transcript::on_assistant_delta(&session.id, &cleaned);
+        crate::transcript::on_turn_error(&session.id, &cleaned);
     }
 }
 
