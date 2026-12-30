@@ -1332,6 +1332,7 @@ export function App() {
             onRetry={bookmarkList.retry}
             agents={crew.agents}
             groups={crew.groups}
+            remotes={crew.remotes}
             memo={bookmarkMemo.current}
             phone={mobile}
             onOpen={(agent, id) => crew.selectAgent(agent, id)}

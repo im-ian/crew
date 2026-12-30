@@ -300,17 +300,26 @@ describe("the bookmark list", () => {
 
   it.each([
     ["in two groups", [["Crew", ["impl"]], ["Acorn", ["rev"]]], ["Acorn · 구현", "Crew · 구현"]],
-    ["in one group", [["Crew", ["impl", "rev"]]], ["Crew · 구현", "Crew · 구현"]],
+    ["in one group", [["Crew", ["impl", "rev"]]], ["Crew · 구현 #2", "Crew · 구현 #1"]],
     ["one of them loose", [["Crew", ["impl"]]], ["구현", "Crew · 구현"]],
+    ["both loose", [], ["구현 #2", "구현 #1"]],
   ] as [string, [string, string[]][], string[]][])("adds the group to bots of one name %s", async (_, groups, labels) => {
+    // In one group the two read the same, so each also takes its sidebar number.
     bots = [["impl", "구현"], ["rev", "구현"]];
     folders = groups;
     await start();
     await open();
-    expect(tabNames()).toEqual(["모든 봇3", `${labels[0]}2`, `${labels[1]}1`]);
+    // The number sits against the name on screen, with a space when read out.
+    const seen = labels.map((label) => label.replace(" #", "#"));
+    expect(tabNames()).toEqual(["모든 봇3", `${seen[0]}2`, `${seen[1]}1`]);
     expect(spoken()).toEqual([null, `${labels[0]} 2`, `${labels[1]} 1`]);
     expect(all(".bm-tabs .bm-tab-face")).toHaveLength(2);
     expect(all(".bm-row .bm-name").map((e) => e.title)).toEqual([labels[0], labels[1], labels[0]]);
+    // The list's numbers are the sidebar's own.
+    const marked = labels.filter((label) => label.includes(" #")).length;
+    const inSidebar = all(".rail-row .name-ordinal").map((e) => e.textContent);
+    expect(inSidebar.slice().sort()).toEqual(["#1", "#2"]);
+    expect(all(".bm-tabs .name-ordinal").map((e) => e.textContent)).toEqual(marked ? ["#2", "#1"] : []);
   });
 
   it("keeps a lone name short, says its group to hover and readers, and finds by it", async () => {

@@ -15646,6 +15646,7 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
 }
 /* The count's color and gap are not the face's. */
 .bm-tabs .bm-tab-face span { margin-left: 0; color: inherit; }
+.bm-tabs .name-ordinal { margin-left: var(--space-2); color: var(--muted); }
 .bm-search { width: 200px; flex-shrink: 0; }
 .bm-day-label {
   margin: var(--space-12) var(--space-8) var(--space-4);
@@ -15689,11 +15690,20 @@ main.is-bookmarks > :not(.bm-pane, .titlebar-align, .conn-banner-slot, .update-b
   gap: var(--space-8);
 }
 .bm-name {
+  display: flex;
+  min-width: 0;
+  font-size: var(--text-md);
+  font-weight: calc(650 + var(--weight-shift, 0));
+}
+.bm-name-shown {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+.bm-name-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--text-md);
-  font-weight: calc(650 + var(--weight-shift, 0));
 }
 .bm-time {
   flex-shrink: 0;

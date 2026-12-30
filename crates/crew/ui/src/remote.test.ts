@@ -19,6 +19,7 @@ import {
   placedReps,
   placeRep,
   portOk,
+  railOrdinals,
   railSections,
   remoteLabel,
   remoteSections,
@@ -504,6 +505,26 @@ describe("rail sections", () => {
       remote("lab", "acc_9", "kim"),
     ];
   }
+});
+
+describe("railOrdinals", () => {
+  it("numbers this PC's list and each router's section on their own", () => {
+    const agents = [
+      local("rep", "춘식"),
+      local("a", "춘식"),
+      local("b", "춘식"),
+      remote("mac", "1", "춘식"),
+    ];
+    const routers = [router("mac")];
+    expect(railOrdinals(agents, remoteSections(agents, routers))).toEqual(
+      new Map([["a", 1], ["b", 2], ["rep", 3]]),
+    );
+    // Put in the router's section, the representative counts there.
+    const placed = remoteSections(agents, routers, "ko", { mac: ["rep"] });
+    expect(railOrdinals(agents, placed)).toEqual(
+      new Map([["a", 1], ["b", 2], ["mac/1", 1], ["rep", 2]]),
+    );
+  });
 });
 
 describe("toggled", () => {

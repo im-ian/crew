@@ -6,8 +6,9 @@ import { listStamp, messageClockParts } from "../clock";
 import { Bookmark, FileText, ImageIcon, Menu, Search } from "../icons";
 import { useLocale } from "../LocaleContext";
 import { mentionRuns, mentionText } from "../mentions";
+import { loadRemoteLayout, railOrdinals, remoteSections } from "../remote";
 import { knownFileSrc } from "../transport";
-import type { AgentInfo, BookmarkItem, Group } from "../types";
+import type { AgentInfo, BookmarkItem, Group, RemoteInfo } from "../types";
 import { Avatar } from "./Avatar";
 import { MentionRunsView } from "./MentionChip";
 
@@ -18,6 +19,8 @@ type Props = {
   onRetry: () => void;
   agents: AgentInfo[];
   groups: Group[];
+  /** With `agents`, decides the numbers the sidebar gives bots of one name. */
+  remotes: RemoteInfo[];
   memo: BookmarkMemo;
   phone: boolean;
   onOpen: (agent: string, id: string) => void;
@@ -43,6 +46,7 @@ export function BookmarksPane({
   onRetry,
   agents,
   groups,
+  remotes,
   memo,
   phone,
   onOpen,
@@ -70,11 +74,27 @@ export function BookmarksPane({
   // reader get the group either way.
   const named = new Map<string, number>();
   for (const id of tabs.keys()) named.set(nameOf(id), (named.get(nameOf(id)) ?? 0) + 1);
-  const fullName = (id: string) => {
+  const labelOf = (id: string) => {
     const agent = bots.get(id);
     return agent ? botLabel(agent, groups) : id;
   };
-  const shownName = (id: string) => (named.get(nameOf(id))! > 1 ? fullName(id) : nameOf(id));
+  // Where the group does not tell two apart either, each takes its sidebar number.
+  const labels = new Map<string, number>();
+  for (const id of tabs.keys()) labels.set(labelOf(id), (labels.get(labelOf(id)) ?? 0) + 1);
+  const ordinals = railOrdinals(
+    agents,
+    remoteSections(agents, remotes, locale, loadRemoteLayout().bots),
+  );
+  const numberOf = (id: string) => (labels.get(labelOf(id))! > 1 ? ordinals.get(id) : undefined);
+  const fullName = (id: string) => {
+    const n = numberOf(id);
+    return n ? `${labelOf(id)} #${n}` : labelOf(id);
+  };
+  const shownName = (id: string) => (named.get(nameOf(id))! > 1 ? labelOf(id) : nameOf(id));
+  const ordinalMark = (id: string) => {
+    const n = numberOf(id);
+    return n ? <span className="name-ordinal">#{n}</span> : null;
+  };
   const searchName = (id: string) => {
     const agent = bots.get(id);
     return agent ? botSearchText(agent, groups) : id;
@@ -99,7 +119,7 @@ export function BookmarksPane({
     (item) =>
       (!bot || item.agent === bot) &&
       (!needle ||
-        [searchName(item.agent), mentionText(previewWords(item.preview), agents, groups), item.name ?? ""].some((s) =>
+        [searchName(item.agent), fullName(item.agent), mentionText(previewWords(item.preview), agents, groups), item.name ?? ""].some((s) =>
           s.toLocaleLowerCase().includes(needle),
         )),
   );
@@ -181,10 +201,13 @@ export function BookmarksPane({
             <span className="bm-line">
               <span className="bm-name" title={full}>
                 {shown === full ? (
-                  shown
+                  <span className="bm-name-text">{shown}</span>
                 ) : (
                   <>
-                    <span aria-hidden="true">{shown}</span>
+                    <span className="bm-name-shown" aria-hidden="true">
+                      <span className="bm-name-text">{shown}</span>
+                      {ordinalMark(item.agent)}
+                    </span>
                     <span className="sr-only">{full}</span>
                   </>
                 )}
@@ -295,6 +318,7 @@ export function BookmarksPane({
                     >
                       {id ? face(id, "bm-tab-face") : null}
                       {id ? shownName(id) : t("bookmark.all")}
+                      {id ? ordinalMark(id) : null}
                       <span>{id ? tabs.get(id) : list.length}</span>
                     </button>
                   ))}

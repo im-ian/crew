@@ -26,7 +26,7 @@ import { mentionRuns, mentionText, sameMentionAgents } from "../mentions";
 import { useGoneNames, withGoneNames } from "../goneNames";
 import { memoHandlers } from "../memoProps";
 import { sameValue } from "../stableList";
-import { foldsAt, numberDuplicateNames, RAIL_FOLDED } from "../rail";
+import { duplicateOrdinals, foldsAt, RAIL_FOLDED } from "../rail";
 import {
   isOnline,
   localBefore,
@@ -503,6 +503,7 @@ function matches(parts: Array<string | null | undefined>, query: string): boolea
 }
 
 function toItems(agents: AgentInfo[]): RailItem[] {
+  const ordinals = duplicateOrdinals(agents);
   const items: RailItem[] = [];
   for (const a of agents) {
     items.push({
@@ -512,9 +513,9 @@ function toItems(agents: AgentInfo[]): RailItem[] {
       name: a.name || a.id,
       preview: a.preview,
       agent: a,
+      ordinal: ordinals.get(a.id),
     });
   }
-  numberDuplicateNames(items);
   return items;
 }
 
