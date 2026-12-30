@@ -86,6 +86,7 @@ import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 - 줄 안 위아래: 11px(`.set-row`), 이름과 설명 사이 `--field-hint-gap`(6)
 - 박스 안 좌우: `--space-14`
 - 박스 사이: `--space-22`, 섹션 제목과 박스 사이 `--space-8`
+- 이 목록에 없는 숫자(예: `--space-3`)를 쓰면 그 여백이 통째로 사라져요. 정의되지 않은 토큰은 `styles.test.ts`가 찾아요.
 - 설정 본문 여백: 데스크톱 `--space-20` `--space-24`, 폰 `--space-16`
 
 ### 라벨·입력칸·도움말 사이
