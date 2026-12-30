@@ -68,6 +68,7 @@ html {
   --blocked: #ff453a;
   --exited: #636366;
   --lead: #ffd60a;
+  --bookmark: #bf5af2;
   /* A bot waiting for the user's answer: the word and the folded group's count. */
   --wait-ink: color-mix(in srgb, var(--lead) 75%, var(--ink));
   --on-ink: #fff;
@@ -232,6 +233,7 @@ html[data-theme="light"] {
   --blocked: #d70015;
   --exited: #8e8e93;
   --lead: #f0b400;
+  --bookmark: #8e3fd0;
   --wait-ink: color-mix(in srgb, var(--lead) 40%, var(--ink));
   --on-ink: #fff;
   --link: #0066cc;
@@ -276,6 +278,7 @@ html[data-theme="light"] #root {
    own fill instead. Lines, row fills, chips and balloons turn translucent so
    they read on any backdrop. */
 html[data-glass] {
+  --bookmark: #bf5af2;
   --ink: #fbfaff;
   --muted: rgba(255, 255, 255, 0.68);
   --faint: rgba(255, 255, 255, 0.52);
@@ -3869,11 +3872,50 @@ button.sys-note:focus-visible {
   right: 12px;
   z-index: 2;
   display: flex;
-  color: var(--ink);
+  color: var(--bookmark);
   pointer-events: none;
 }
 .bookmark-mark svg {
   fill: currentColor;
+}
+.copy-btn.bookmark-btn[data-on] { color: var(--bookmark); }
+.bookmark-btn[data-on] svg { fill: currentColor; }
+/* A bookmark the user has just put on or taken off (Bookmarks.tsx). The
+   classes go on whatever holds the icon; only the icon moves, from its foot, so
+   it grows away from the words under it. */
+.bookmark-in > svg {
+  transform-origin: 50% 100%;
+  animation: bookmark-fill 0.12s var(--ease) both, bookmark-pop 0.3s var(--ease-out) both;
+}
+/* The mark is new on the balloon, so it comes into view as it pops. */
+.bookmark-mark.bookmark-in > svg {
+  animation: bookmark-fill 0.12s var(--ease) both, bookmark-pop 0.3s var(--ease-out) both,
+    bookmark-appear 0.06s linear both;
+}
+/* After a swipe the mark waits for its balloon to get back. */
+.bookmark-mark.bookmark-in.is-late > svg { animation-delay: 0.16s; }
+.bookmark-out > svg { animation: bookmark-drain 0.22s var(--ease) both; }
+/* The button stays, so only its color leaves. */
+.bookmark-btn.bookmark-out > svg { animation-name: bookmark-empty; }
+@keyframes bookmark-fill {
+  from { color: var(--muted); fill-opacity: 0; }
+}
+@keyframes bookmark-appear {
+  from { opacity: 0; }
+}
+@keyframes bookmark-pop {
+  0% { transform: scale(0.7); }
+  48% { transform: scale(1.3); }
+  100% { transform: scale(1); }
+}
+@keyframes bookmark-drain {
+  from { color: var(--bookmark); fill-opacity: 1; opacity: 1; }
+  50% { color: var(--muted); fill-opacity: 0; opacity: 1; }
+  to { color: var(--muted); fill-opacity: 0; opacity: 0; }
+}
+@keyframes bookmark-empty {
+  from { color: var(--bookmark); fill: currentColor; fill-opacity: 1; }
+  to { fill: currentColor; fill-opacity: 0; }
 }
 .row.me .bookmark-mark {
   right: auto;
@@ -12997,7 +13039,7 @@ html.is-web.is-standalone[data-theme="light"]::after {
 }
 /* Bookmarking: ink, filled. Taking one off: a hollow ring with a cross. */
 .swipe-reply .x { display: none; }
-.swipe-reply[data-act="remove"] svg { fill: currentColor; }
+.swipe-reply[data-act="remove"] svg { fill: currentColor; color: var(--bookmark); }
 .swipe-reply[data-act="add"].is-armed {
   background: var(--ink);
   color: var(--bg);
@@ -13008,8 +13050,23 @@ html.is-web.is-standalone[data-theme="light"]::after {
   box-shadow: inset 0 0 0 1.5px var(--ink);
   color: var(--ink);
 }
-.swipe-reply[data-act="remove"].is-armed svg { fill: none; }
+.swipe-reply[data-act="remove"].is-armed svg { fill: none; color: inherit; }
 .swipe-reply[data-act="remove"].is-armed .x { display: inline; }
+/* Let go to bookmark: the circle takes the color, pops and is gone, riding the
+   balloon's end home, over it. */
+.swipe-reply[data-act="add"].is-saved {
+  z-index: 3;
+  background: var(--bookmark);
+  color: #fff;
+  transition: translate 0.32s cubic-bezier(0.2, 1.4, 0.4, 1), background 0.07s linear, color 0.07s linear;
+  animation: bookmark-circle 0.31s var(--ease-out) both;
+}
+@keyframes bookmark-circle {
+  0% { opacity: 1; transform: translateY(-50%) scale(1.12); }
+  35% { opacity: 1; transform: translateY(-50%) scale(1.3); }
+  68% { opacity: 1; transform: translateY(-50%) scale(1); }
+  100% { opacity: 0; transform: translateY(-50%) scale(0.55); }
+}
 .bubble-row > .bubble,
 .bubble-row > .msg-media {
   position: relative;
@@ -13039,6 +13096,19 @@ html.is-web.is-standalone[data-theme="light"]::after {
 }
 @media (prefers-reduced-motion: reduce) {
   .swipe-reply { transition: none; }
+  /* Color and fading only, nothing changes size. */
+  .bookmark-in > svg,
+  .bookmark-mark.bookmark-in > svg { animation: bookmark-fill 0.2s var(--ease) both; }
+  .bookmark-mark.bookmark-in.is-late > svg { animation-delay: 0s; }
+  .swipe-reply[data-act="add"].is-saved {
+    transform: translateY(-50%) scale(1.12);
+    transition: background 0.07s linear, color 0.07s linear;
+    animation: bookmark-circle-still 0.31s linear both;
+  }
+}
+@keyframes bookmark-circle-still {
+  0%, 60% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 /* 보관함, the bot info sheet's third tab: the links and files its chat
