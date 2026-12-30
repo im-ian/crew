@@ -2751,7 +2751,7 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
                 chat.tool_ids.insert(id.to_string(), row.id.clone());
             }
             if chat.pending_idx == Some(idx) {
-                close_at_card(chat, idx);
+                close_at_card(agent, chat, idx);
             }
             chat.messages[idx].clone()
         } else {
@@ -2794,7 +2794,8 @@ pub fn attach_choice(agent: &str, call_id: Option<&str>, mut card: ChoiceCard) -
 /// The card ends the row it was asked on. The turn goes on after the answer,
 /// and what the bot says then starts a row below the card instead of growing
 /// the one above it, so the card stays where it was asked.
-fn close_at_card(chat: &mut AgentChat, idx: usize) {
+fn close_at_card(agent: &str, chat: &mut AgentChat, idx: usize) {
+    settle_held_line(agent, chat);
     chat.messages[idx].text = strip_crew_markers(&chat.messages[idx].text)
         .trim_end()
         .to_string();
@@ -2826,7 +2827,7 @@ pub fn attach_secret(agent: &str, mut card: crate::protocol::SecretCard) -> Chat
         });
         let out = if let Some(idx) = pending {
             chat.messages[idx].secret = Some(Box::new(card));
-            close_at_card(chat, idx);
+            close_at_card(agent, chat, idx);
             chat.messages[idx].clone()
         } else {
             let m = ChatMessage {
@@ -3359,6 +3360,7 @@ pub fn begin_turn(agent: &str) -> u64 {
         // A tool call after the last turn sealed must not mark where this
         // turn's result starts.
         chat.result_from = 0;
+        chat.held_line.clear();
         chat.expecting = true;
         chat.hold = true;
         chat.last_byte = Instant::now();
@@ -3397,12 +3399,16 @@ pub fn on_assistant_delta(agent: &str, chunk: &str) {
 /// model response the CLI then asked again from the start. The row goes out
 /// again with them gone. Nothing changes when the row does not end with them.
 pub fn retract_assistant_tail(agent: &str, tail: &str) -> bool {
-    let cleaned = strip_crew_markers(&normalize_text(&strip_ansi(tail)));
+    let tail = normalize_text(&strip_ansi(tail));
+    let (body, held) = crate::rows::split_unsettled(&tail, true);
+    let cleaned = strip_crew_markers(&format!("{body}{}", crate::rows::settled(held)));
     let cleaned = cleaned.trim_end();
-    if cleaned.trim().is_empty() {
-        return false;
-    }
     let msg = store::with_resident(agent, |chat| {
+        settle_held_line(agent, chat);
+        crate::suggest::unsee(agent, &tail);
+        if cleaned.trim().is_empty() {
+            return None;
+        }
         let idx = chat.pending_idx?;
         let text = chat.messages[idx].text.trim_end();
         let kept = text.strip_suffix(cleaned)?.trim_end().to_string();
@@ -3449,6 +3455,9 @@ fn pin_queued_below_reply(chat: &mut AgentChat) {
 /// replaces only that message.
 pub fn set_codex_message(agent: &str, text: &str, new_message: bool) {
     let said = store::with_resident(agent, |chat| {
+        if new_message {
+            settle_held_line(agent, chat);
+        }
         match chat.pending_idx {
             Some(idx) => {
                 let row = chat.messages[idx].id.clone();
@@ -3486,13 +3495,14 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
         }
         let cleaned = normalize_text(&strip_ansi(text));
         let cleaned = strip_prefix_echo(&chat.echo_skip, &cleaned);
-        let had_marker = cleaned.lines().any(is_crew_marker_line);
-        let with_markers = cleaned;
-        let cleaned = strip_crew_markers(&with_markers);
+        let (body, held) = crate::rows::split_unsettled(&cleaned, true);
+        let had_marker = body.lines().any(is_crew_marker_line);
+        crate::suggest::see(agent, body, true);
+        chat.held_line = held.to_string();
+        let cleaned = strip_crew_markers(body);
         if cleaned.is_empty() || (had_marker && is_inbound_echo(chat, &cleaned)) {
             return None;
         }
-        crate::suggest::see(agent, &with_markers, true);
         chat.last_byte = Instant::now();
         if let Some(idx) = chat.pending_idx {
             chat.messages[idx].text = cleaned;
@@ -3510,26 +3520,7 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
                 None
             }
         } else {
-            let m = ChatMessage {
-                id: new_id(),
-                role: Role::Assistant,
-                from: agent.to_string(),
-                text: cleaned,
-                ts: now_ms(),
-                queued: false,
-                peer: chat.peer.clone(),
-                kind: None,
-                approval: None,
-                choice: None,
-                secret: None,
-                secret_event: None,
-                mention: false,
-                answer: false,
-                sub: None,
-                skills: Default::default(),
-            };
-            chat.messages.push(m);
-            chat.pending_idx = Some(chat.messages.len() - 1);
+            open_reply(agent, chat, cleaned);
             pin_queued_below_reply(chat);
             let Some(idx) = chat.pending_idx else {
                 return None;
@@ -3545,6 +3536,26 @@ pub fn set_pending_assistant(agent: &str, text: &str) {
     }
 }
 
+/// The row of the reply being written, with `text` as its first words.
+fn open_reply(agent: &str, chat: &mut AgentChat, text: String) {
+    let row = new_row(Role::Assistant, agent, &text, None, chat.peer.clone());
+    chat.messages.push(row);
+    chat.pending_idx = Some(chat.messages.len() - 1);
+}
+
+/// Nothing more comes on the line that was held back: a marker is taken, and
+/// the bot's own words go on the row.
+fn settle_held_line(agent: &str, chat: &mut AgentChat) {
+    let held = std::mem::take(&mut chat.held_line);
+    crate::suggest::see(agent, &held, false);
+    let words = crate::rows::settled(&held);
+    match chat.pending_idx {
+        _ if words.is_empty() => {}
+        Some(idx) => chat.messages[idx].text.push_str(words),
+        None => open_reply(agent, chat, words.to_string()),
+    }
+}
+
 pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
     let msg = store::with_resident(agent, |chat| {
         if !chat.expecting && chat.pending_idx.is_none() {
@@ -3557,18 +3568,31 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
         chat.last_byte = Instant::now();
         let raw = normalize_text(&strip_ansi(&raw));
         let raw = consume_echo(&mut chat.echo_skip, &raw);
-        let had_marker = raw.lines().any(is_crew_marker_line);
-        let cleaned = strip_crew_markers(&raw);
-        if cleaned.is_empty() || (had_marker && is_inbound_echo(chat, &cleaned)) {
+        if raw.is_empty() {
             return None;
         }
+        // The line the row ends on: this piece goes on with it.
+        let line = chat
+            .pending_idx
+            .map_or("", |idx| chat.messages[idx].text.rsplit('\n').next().unwrap_or(""))
+            .to_string();
+        let raw = std::mem::take(&mut chat.held_line) + &raw;
+        let (body, held) = crate::rows::split_unsettled(&raw, line.trim().is_empty());
+        chat.held_line = held.to_string();
         // The markers go off the row as it is written, so the suggestion is
         // taken here and not when the reply is sealed.
-        crate::suggest::see(agent, &raw, false);
+        let lines = format!("{line}{body}");
+        crate::suggest::see(agent, &lines, false);
+        let had_marker = lines.lines().any(is_crew_marker_line);
+        let cleaned = strip_crew_markers(&lines);
+        if body.is_empty() || cleaned.is_empty() || (had_marker && is_inbound_echo(chat, &cleaned)) {
+            return None;
+        }
         if let Some(idx) = chat.pending_idx {
-            chat.messages[idx].text.push_str(&cleaned);
-            let combined = strip_crew_markers(&chat.messages[idx].text);
-            chat.messages[idx].text = combined.clone();
+            let text = &mut chat.messages[idx].text;
+            text.truncate(text.len() - line.len());
+            text.push_str(&cleaned);
+            let combined = text.clone();
             if combined.is_empty() || (had_marker && is_inbound_echo(chat, &combined)) {
                 if had_marker && is_inbound_echo(chat, &combined) {
                     chat.messages[idx].text.clear();
@@ -3589,26 +3613,7 @@ pub fn on_pty_bytes(agent: &str, bytes: &[u8]) {
                 None
             }
         } else {
-            let m = ChatMessage {
-                id: new_id(),
-                role: Role::Assistant,
-                from: agent.to_string(),
-                text: cleaned,
-                ts: now_ms(),
-                queued: false,
-                peer: chat.peer.clone(),
-                kind: None,
-                approval: None,
-                choice: None,
-                secret: None,
-                secret_event: None,
-                mention: false,
-                answer: false,
-                sub: None,
-                skills: Default::default(),
-            };
-            chat.messages.push(m);
-            chat.pending_idx = Some(chat.messages.len() - 1);
+            open_reply(agent, chat, cleaned);
             pin_queued_below_reply(chat);
             let Some(idx) = chat.pending_idx else {
                 return None;
@@ -3674,7 +3679,7 @@ fn maybe_seal(agent: &str) {
         if chat.hold {
             return None;
         }
-        if chat.pending_idx.is_none() {
+        if chat.pending_idx.is_none() && chat.held_line.is_empty() {
             if chat.expecting && chat.last_byte.elapsed() > EXPECT_TIMEOUT {
                 chat.expecting = false;
                 chat.echo_skip.clear();
@@ -3703,7 +3708,9 @@ fn finish_pending(agent: &str, chat: &mut AgentChat) -> Option<ChatMessage> {
     chat.hold = false;
     let result_from = std::mem::take(&mut chat.result_from);
     chat.sealed_result = None;
+    settle_held_line(agent, chat);
     let Some(idx) = chat.pending_idx.take() else {
+        crate::suggest::on_no_reply(agent);
         chat.expecting = false;
         chat.dirty = false;
         chat.echo_skip.clear();
@@ -10470,6 +10477,214 @@ mod tests {
             seal_now(agent);
             assert_eq!(crate::suggest::of(agent), None);
             drop_agent(agent);
+        });
+    }
+
+    /// What `pieces` leave: every text the row and the channel list showed on
+    /// the way, the sealed text, and the suggestion.
+    fn written_in(pieces: &[&[u8]]) -> (Vec<String>, String, Option<String>) {
+        let agent = "nextpieces";
+        drop_agent(agent);
+        push_user(agent, "user", "hi");
+        begin_turn(agent);
+        let mut shown = Vec::new();
+        for piece in pieces {
+            on_pty_bytes(agent, piece);
+            shown.push(messages(agent).last().map(|m| m.text.clone()).unwrap_or_default());
+            shown.extend(preview(agent));
+        }
+        end_turn(agent);
+        let rows = messages(agent);
+        let text = rows.last().filter(|m| m.role == Role::Assistant).map(|m| m.text.clone()).unwrap_or_default();
+        let next = crate::suggest::of(agent);
+        drop_agent(agent);
+        (shown, text, next)
+    }
+
+    /// A CLI streams a reply a few letters at a time. The marker line comes in
+    /// pieces, or as a piece of its own, wherever they are cut.
+    #[test]
+    fn a_next_line_in_pieces_is_the_suggestion_and_never_shows() {
+        crate::paths::testing::with_home("next-pieces", || {
+            let whole = "끝냈어요.\n\n[crew next: 머지해줘]";
+            let bytes = whole.as_bytes();
+            // Every place it can be cut in two, inside a letter too.
+            for cut in 1..bytes.len() {
+                let (shown, text, next) = written_in(&[&bytes[..cut], &bytes[cut..]]);
+                assert!(shown.iter().all(|t| !t.contains('[')), "cut at {cut}: {shown:?}");
+                assert_eq!((text.as_str(), next.as_deref()), ("끝냈어요.", Some("머지해줘")), "cut at {cut}");
+            }
+            // A byte, and a letter, at a time.
+            let single: Vec<&[u8]> = bytes.chunks(1).collect();
+            let letters: Vec<String> = whole.chars().map(String::from).collect();
+            let letters: Vec<&[u8]> = letters.iter().map(|c| c.as_bytes()).collect();
+            for pieces in [single, letters] {
+                let (shown, text, next) = written_in(&pieces);
+                assert!(shown.iter().all(|t| !t.contains('[')), "{shown:?}");
+                assert_eq!((text.as_str(), next.as_deref()), ("끝냈어요.", Some("머지해줘")));
+            }
+        });
+    }
+
+    #[test]
+    fn what_comes_after_a_next_line_does_not_lose_it() {
+        crate::paths::testing::with_home("next-after", || {
+            let cases: [(&[&str], &str, Option<&str>); 9] = [
+                (&["끝.\n[crew ne", "xt: 머지해줘]\n"], "끝.", Some("머지해줘")),
+                (&["끝.\n[crew next: 머지해줘]", "\n", "\n"], "끝.", Some("머지해줘")),
+                (&["끝.\r\n[crew next: 머지", "해줘]\r\n"], "끝.", Some("머지해줘")),
+                (&["하나.\n[crew next: 머지", "해줘]\n둘."], "하나.\n둘.", Some("머지해줘")),
+                (&["[crew next: 하나]\n글\n[crew", " next: 둘]"], "글", Some("둘")),
+                (&["끝.\n[crew next: a[0]", "을 고쳐줘]"], "끝.", Some("a[0]을 고쳐줘")),
+                // Nothing but the line: there is no reply to show.
+                (&["[crew next: 머지", "해줘]"], "", Some("머지해줘")),
+                // More on the same line: it is no marker, and it is not lost.
+                (&["끝.\n[crew next: 머지해줘]", " 라고 써요."], "끝.\n[crew next: 머지해줘] 라고 써요.", None),
+                // Cut off in the middle, as by a stop.
+                (&["끝.\n[crew next: 머", "지"], "끝.", None),
+            ];
+            for (pieces, text, next) in cases {
+                let bytes: Vec<&[u8]> = pieces.iter().map(|p| p.as_bytes()).collect();
+                let (_, got, said) = written_in(&bytes);
+                assert_eq!((got.as_str(), said.as_deref()), (text, next), "{pieces:?}");
+            }
+        });
+    }
+
+    /// Words in brackets are the bot's own. They show as they come, but for a
+    /// start that may still be Crew's.
+    #[test]
+    fn words_in_brackets_are_not_held_back() {
+        crate::paths::testing::with_home("next-brackets", || {
+            for text in [
+                "[x] 할 일",
+                "글\n[메모] 이건 본문",
+                "글\n[crew 팀] 소개",
+                "글\n[crewmate] 이름",
+                "글 [crew next: 머지해줘] 는 표시예요",
+                "`[crew next: 머지해줘]`",
+                "끝나는 글자가 [",
+                "글\n[crew",
+                "글\n[crew fr",
+            ] {
+                let letters: Vec<String> = text.chars().map(String::from).collect();
+                let pieces: Vec<&[u8]> = letters.iter().map(|c| c.as_bytes()).collect();
+                let (_, got, next) = written_in(&pieces);
+                assert_eq!((got.as_str(), next), (text, None));
+            }
+            let agent = "nextlive";
+            drop_agent(agent);
+            push_user(agent, "user", "hi");
+            begin_turn(agent);
+            on_assistant_delta(agent, "글\n[메");
+            assert_eq!(messages(agent).last().unwrap().text, "글\n[메", "shown at once");
+            on_assistant_delta(agent, "모]\n[crew 팀");
+            assert_eq!(messages(agent).last().unwrap().text, "글\n[메모]\n[crew 팀");
+            end_turn(agent);
+            drop_agent(agent);
+        });
+    }
+
+    /// grok takes a failed try back and answers again. The suggestion of the
+    /// words that went goes with them, however much of its line had come.
+    #[test]
+    fn a_suggestion_goes_with_the_words_taken_back() {
+        crate::paths::testing::with_home("next-retract", || {
+            for (kept, tail, again, next) in [
+                ("살펴볼게요.\n", "틀린 답\n[crew next: 틀린 말]", "맞는 답", None),
+                ("살펴볼게요.\n", "틀린 답\n[crew next: 틀", "맞는 답\n[crew next: 맞는 말]", Some("맞는 말")),
+                ("먼저.\n[crew next: 먼저 한 말]\n", "틀린 답\n[crew next: 틀린 말]", "맞는 답", Some("먼저 한 말")),
+            ] {
+                let agent = "nextretract";
+                drop_agent(agent);
+                push_user(agent, "user", "hi");
+                begin_turn(agent);
+                on_assistant_delta(agent, kept);
+                let (one, two) = tail.split_at(tail.find("next").unwrap());
+                on_assistant_delta(agent, one);
+                on_assistant_delta(agent, two);
+                assert!(retract_assistant_tail(agent, tail), "{tail}");
+                assert!(!messages(agent).last().unwrap().text.contains("틀린"), "{tail}");
+                on_assistant_delta(agent, "\n");
+                on_assistant_delta(agent, again);
+                end_turn(agent);
+                let text = messages(agent).last().unwrap().text.clone();
+                assert!(text.ends_with("맞는 답") && !text.contains("crew"), "{text}");
+                assert_eq!(crate::suggest::of(agent).as_deref(), next, "{tail}");
+                drop_agent(agent);
+            }
+        });
+    }
+
+    /// Codex sends the message so far, whole, each time. A question card ends
+    /// the row it was asked on, and the line may be all that comes after it.
+    #[test]
+    fn a_next_line_in_a_growing_message_and_after_a_card() {
+        crate::paths::testing::with_home("next-codex", || {
+            let agent = "nextcodex";
+            drop_agent(agent);
+            push_user(agent, "user", "hi");
+            begin_turn(agent);
+            set_codex_message(agent, "살펴볼게요.", true);
+            for (i, text) in ["끝", "끝.\n[crew ne", "끝.\n[crew next: 머지", "끝.\n[crew next: 머지해줘]"].into_iter().enumerate() {
+                set_codex_message(agent, text, i == 0);
+                assert!(!messages(agent).last().unwrap().text.contains('['), "{text}");
+            }
+            end_turn(agent);
+            assert_eq!(messages(agent).last().unwrap().text, "살펴볼게요.\n\n끝.");
+            assert_eq!(crate::suggest::of(agent).as_deref(), Some("머지해줘"));
+            drop_agent(agent);
+
+            push_user(agent, "user", "hi");
+            begin_turn(agent);
+            on_assistant_delta(agent, "골라 주세요.");
+            attach_choice(agent, None, a_card("어느 쪽으로 할까요?"));
+            on_assistant_delta(agent, "\n\n[crew next: ");
+            on_assistant_delta(agent, "A로 해줘]");
+            end_turn(agent);
+            assert_eq!(crate::suggest::of(agent).as_deref(), Some("A로 해줘"));
+            assert!(messages(agent).iter().all(|m| !m.text.contains("crew next")));
+            drop_agent(agent);
+        });
+    }
+
+    /// A terminal's reply ends by falling silent. A line held back then is not
+    /// left for the next reply.
+    #[test]
+    fn a_held_line_does_not_reach_the_next_reply() {
+        crate::paths::testing::with_home("next-idle", || {
+            for (piece, text, next) in [("[", "[", None), ("[crew next: 머지해줘]", "", Some("머지해줘"))] {
+                let agent = "nextidle";
+                drop_agent(agent);
+                push_user(agent, "user", "hi");
+                on_pty_bytes(agent, piece.as_bytes());
+                store::with_resident(agent, |chat| chat.last_byte = Instant::now() - SEAL_IDLE * 2);
+                maybe_seal(agent);
+                let last = messages(agent).last().map(|m| m.text.clone()).unwrap_or_default();
+                assert_eq!(last, if text.is_empty() { "hi" } else { text });
+                assert_eq!(crate::suggest::of(agent).as_deref(), next);
+                assert!(store::with_resident(agent, |chat| chat.held_line.is_empty()).unwrap());
+                drop_agent(agent);
+            }
+        });
+    }
+
+    /// The other marker lines come in pieces too. A CLI that repeats the line
+    /// it was sent does not show it as its answer.
+    #[test]
+    fn other_marker_lines_in_pieces_do_not_show() {
+        crate::paths::testing::with_home("marker-pieces", || {
+            for marker in ["[crew from:user]", "[crew routine:아침]", "[crew system]", "[crew channel:room from:alpha]"] {
+                let whole = format!("{marker}\n답이에요.");
+                let letters: Vec<String> = whole.chars().map(String::from).collect();
+                let pieces: Vec<&[u8]> = letters.iter().map(|c| c.as_bytes()).collect();
+                let (shown, text, next) = written_in(&pieces);
+                assert!(shown.iter().all(|t| !t.contains('[')), "{marker}: {shown:?}");
+                assert_eq!((text.as_str(), next), ("답이에요.", None), "{marker}");
+            }
+            // The user's line is "hi".
+            let (_, text, _) = written_in(&[b"[crew fr", b"om:user]\nhi"]);
+            assert_eq!(text, "", "an echo in pieces was taken for the answer");
         });
     }
 

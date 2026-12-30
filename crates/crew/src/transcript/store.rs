@@ -79,6 +79,9 @@ pub(super) struct AgentChat {
     pub(super) last_emit: Instant,
     pub(super) dirty: bool,
     pub(super) utf8_tail: Vec<u8>,
+    /// The end of the reply being written, not on its row: a last line that
+    /// may be a marker (`rows::split_unsettled`).
+    pub(super) held_line: String,
     /// When set, idle-seal is deferred until `end_turn` (headless tool pauses).
     pub(super) hold: bool,
     /// Injected stdin expected to echo on the PTY; stripped from assistant text.
@@ -121,6 +124,7 @@ impl AgentChat {
             last_emit: Instant::now(),
             dirty: false,
             utf8_tail: Vec::new(),
+            held_line: String::new(),
             hold: false,
             echo_skip: String::new(),
             turn_gen: 0,

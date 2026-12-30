@@ -33,13 +33,63 @@ pub fn is_crew_marker_line(line: &str) -> bool {
 /// daemon takes the words off (`next_say`) before the markers are stripped.
 /// The last such line wins. None when there is none or it says nothing.
 pub fn next_say(text: &str) -> Option<String> {
-    text.lines().rev().find_map(|line| {
-        let t = line.trim();
-        let inner = t.strip_prefix("[crew next:")?.strip_suffix(']')?;
-        let words = inner.trim();
-        (!words.is_empty() && !words.contains('\n') && words.chars().count() <= 200)
-            .then(|| words.to_string())
+    next_says(text).pop()
+}
+
+/// The words of every such line, in order.
+pub fn next_says(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let inner = line.trim().strip_prefix(NEXT_OPEN)?.strip_suffix(']')?;
+            let words = inner.trim();
+            (!words.is_empty() && words.chars().count() <= 200).then(|| words.to_string())
+        })
+        .collect()
+}
+
+const NEXT_OPEN: &str = "[crew next:";
+
+/// A line still being written, that may turn out to be a marker once the rest
+/// of it comes: `[cr`, `[crew next: mer`, or a whole marker no line break has
+/// ended. Other words in brackets are the bot's own, and are not one from the
+/// first letter that says so.
+fn may_become_marker(line: &str) -> bool {
+    const OPEN: &str = "[crew ";
+    let line = line.trim_start();
+    if line.is_empty() || line.len() > 1000 {
+        return false;
+    }
+    let Some(rest) = line.strip_prefix(OPEN) else {
+        return OPEN.starts_with(line);
+    };
+    if "system]".starts_with(rest.trim_end()) || "next:".starts_with(rest) || rest.starts_with("next:") {
+        return true;
+    }
+    ["from:", "routine:", "channel:"].iter().any(|kind| {
+        // Past its bracket, more words make it a line of the bot's.
+        kind.starts_with(rest) || rest.starts_with(kind) && rest.split_once(']').is_none_or(|(_, after)| after.trim().is_empty())
     })
+}
+
+/// What of `text`, a reply still being written, can show, and its last line
+/// held back when it may become a marker, with the line break before it.
+/// `line_start`: `text` begins a line.
+pub fn split_unsettled(text: &str, line_start: bool) -> (&str, &str) {
+    let at = text.rfind('\n');
+    if (at.is_some() || line_start) && may_become_marker(&text[at.map_or(0, |at| at + 1)..]) {
+        text.split_at(at.unwrap_or(0))
+    } else {
+        (text, "")
+    }
+}
+
+/// What the held-back end of a reply is, now that nothing more comes on its
+/// line: the bot's own words, or none. A marker is none, and so is a next line
+/// that was cut off before its end.
+pub fn settled(held: &str) -> &str {
+    let line = held.trim();
+    let cut_off = line.starts_with(NEXT_OPEN) && !line.contains(']');
+    if cut_off || is_crew_marker_line(line) { "" } else { held }
 }
 
 pub fn strip_crew_markers(s: &str) -> String {
