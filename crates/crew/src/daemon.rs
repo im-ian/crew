@@ -9625,6 +9625,7 @@ fn list_agents() -> Vec<AgentInfo> {
                 preview: None,
                 last_ts: 0,
                 suggest: None,
+                suggest_id: None,
                 headless: cfg.is_some_and(|c| c.headless),
                 failed: false,
                 asking: false,
@@ -9669,7 +9670,9 @@ fn list_agents() -> Vec<AgentInfo> {
         let chat = crate::transcript::summary(&a.id, en);
         a.preview = chat.preview;
         a.last_ts = chat.last_ts;
-        a.suggest = crate::suggest::of(&a.id);
+        if let Some(next) = crate::suggest::of(&a.id) {
+            (a.suggest, a.suggest_id) = (Some(next.words), Some(next.reply));
+        }
         a.failed = turn_failed(&a.id);
         a.asking = chat.asking;
         if a.asking {
@@ -26675,6 +26678,36 @@ line '{"type":"result","subtype":"success","is_error":false,"result":""}'"#);
         });
     }
 
+    /// The window hides a suggestion the user put away by the reply it came
+    /// with, so the same words on the next reply are not taken for it.
+    #[test]
+    fn a_suggestion_names_the_reply_it_came_with() {
+        paths::testing::with_home("next-id", || {
+            let [bot, mate] = ["bot", "mate"].map(test_id);
+            claude_bot(&mate);
+            headless_status(&mate, AgentStatus::Working);
+            suggesting_bot(&bot);
+            let listed = || list_agents().into_iter().find(|a| a.id == bot).unwrap();
+            let last_reply = || {
+                let rows = crate::transcript::messages(&bot);
+                rows.into_iter().rev().find(|m| m.role == Role::Assistant && m.peer.is_none()).unwrap().id
+            };
+            turn_as("user", &bot, &mate, "제안(머지해줘)");
+            let first = listed().suggest_id.expect("the reply's id");
+            assert_eq!(first, last_reply());
+            // A teammate's turn leaves it as it was.
+            turn_as("tell", &bot, &mate, "제안(머지해줘)");
+            assert_eq!(listed().suggest_id.as_ref(), Some(&first));
+            turn_as("handoff", &bot, &mate, "제안(머지해줘)");
+            assert_eq!(listed().suggest.as_deref(), Some("머지해줘"));
+            assert_ne!(listed().suggest_id.as_ref(), Some(&first));
+            assert_eq!(listed().suggest_id, Some(last_reply()));
+            turn_as("user", &bot, &mate, "제안 없이");
+            assert_eq!(listed().suggest_id, None);
+            part(&[&bot, &mate]);
+        });
+    }
+
     /// The user's words end the suggestion at once, also when the bot is busy
     /// and they wait. What the turn under way suggests then is not offered:
     /// the user has said what comes next.
@@ -26701,7 +26734,7 @@ line '{"type":"result","subtype":"success","is_error":false,"result":""}'"#);
 
             // A line that cuts a reply off, whose suggestion had come already.
             turn_as("user", &bot, "", "제안(앞 말)");
-            crate::suggest::on_reply(&bot, "[crew next: 끊긴 답의 말]");
+            crate::suggest::on_reply(&bot, "m1", "[crew next: 끊긴 답의 말]");
             turn_as("user", &bot, "", "조용히");
             assert_eq!(suggested(&bot), None);
             remove_agent(&bot).unwrap();

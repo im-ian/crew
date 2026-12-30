@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
 import type { AgentInfo } from "../types";
 import { setPreviewSubject } from "../previewNote";
+import { resetPutAway, type Suggestion } from "../nextSay";
 import { Composer } from "./Composer";
 
 vi.mock("../LocaleContext", () => {
@@ -42,6 +43,7 @@ afterEach(() => {
   root = undefined;
   host = undefined;
   document.body.innerHTML = "";
+  resetPutAway();
   vi.unstubAllGlobals();
 });
 
@@ -54,7 +56,31 @@ function mount(node: ReactNode) {
   act(() => root?.render(node));
 }
 
-function composer(extra: { suggest?: string | null; busy?: boolean } = {}) {
+const MERGE: Suggestion = { text: "머지해줘", reply: "m1" };
+
+/** The same box, now of `selected`, as the window draws it again. */
+function redraw(selected: string, suggest: Suggestion | null, busy = false) {
+  act(() =>
+    root?.render(
+      <Composer
+        agents={bots}
+        selected={selected}
+        selectedKind="agent"
+        placeholder="메시지"
+        onSend={async () => true}
+        suggest={suggest}
+        busy={busy}
+      />,
+    ),
+  );
+}
+
+const offeredText = () => {
+  const shown = document.querySelector(".composer-input")!.getAttribute("data-placeholder");
+  return shown === "메시지" ? null : shown;
+};
+
+function composer(extra: { suggest?: Suggestion | null; busy?: boolean } = {}) {
   const onSend = vi.fn(async () => true);
   mount(
     <Composer
@@ -63,7 +89,7 @@ function composer(extra: { suggest?: string | null; busy?: boolean } = {}) {
       selectedKind="agent"
       placeholder="메시지"
       onSend={onSend}
-      suggest={extra.suggest === undefined ? "머지해줘" : extra.suggest}
+      suggest={extra.suggest === undefined ? MERGE : extra.suggest}
       busy={extra.busy}
     />,
   );
@@ -135,6 +161,59 @@ describe("the next-message suggestion on a computer", () => {
   });
 });
 
+describe("a suggestion put away with Esc", () => {
+  it("is that reply's, not every one with its words", () => {
+    device(false);
+    const { box } = composer();
+    key(box, "Escape");
+    expect(offeredText()).toBeNull();
+    // The next reply of the same bot, and another bot's, say the same.
+    redraw("a", null, true);
+    redraw("a", { text: "머지해줘", reply: "m2" });
+    expect(offeredText()).toBe("머지해줘");
+    redraw("b", { text: "머지해줘", reply: "m3" });
+    expect(offeredText()).toBe("머지해줘");
+  });
+
+  it("stays away after a look at another chat, a turn that leaves it, and a new box", () => {
+    device(false);
+    const { box } = composer();
+    key(box, "Escape");
+    redraw("b", { text: "확인해줘", reply: "m9" });
+    key(box, "Escape");
+    redraw("a", MERGE);
+    expect(offeredText()).toBeNull();
+    // A teammate's turn: the bot works, and the same reply's is still there.
+    redraw("a", null, true);
+    redraw("a", MERGE);
+    expect(offeredText()).toBeNull();
+    act(() => root?.unmount());
+    host?.remove();
+    composer();
+    expect(offeredText()).toBeNull();
+  });
+
+  it("does not bring the user's own frequent line back after every reply", () => {
+    device(false);
+    const often: Suggestion = { text: "확인", reply: null };
+    const { box } = composer({ suggest: often });
+    expect(offeredText()).toBe("확인");
+    key(box, "Escape");
+    redraw("a", null, true);
+    redraw("a", often);
+    expect(offeredText()).toBeNull();
+    // What the bot says itself is offered, and putting it away changes nothing.
+    redraw("a", { text: "확인", reply: "m2" });
+    expect(offeredText()).toBe("확인");
+    key(box, "Escape");
+    redraw("a", often);
+    expect(offeredText()).toBeNull();
+    // Another chat was not asked about it.
+    redraw("b", often);
+    expect(offeredText()).toBe("확인");
+  });
+});
+
 describe("sending the suggestion", () => {
   for (const phone of [false, true]) {
     it(`the send button sends it on ${phone ? "a phone" : "a computer"}, with no chip`, async () => {
@@ -197,6 +276,36 @@ describe("sending the suggestion", () => {
     expect((onSend.mock.calls[0] as unknown[])?.[0]).toBe("그 전에 이것부터");
     expect(box.getAttribute("data-placeholder")).not.toBe("머지해줘");
     expect(sendButton().disabled).toBe(true);
+  });
+
+  it("does not hide the same words of another bot, or of the next reply", async () => {
+    device(false);
+    composer();
+    await act(async () => {
+      sendButton().click();
+    });
+    expect(offeredText()).toBeNull();
+    redraw("b", { text: "머지해줘", reply: "m3" });
+    expect(offeredText()).toBe("머지해줘");
+    redraw("a", MERGE);
+    expect(offeredText()).toBeNull();
+    // Answered before the window ever saw the bot at work.
+    redraw("a", { text: "머지해줘", reply: "m2" });
+    expect(offeredText()).toBe("머지해줘");
+  });
+
+  it("offers no frequent line in its place until the bot works", async () => {
+    device(false);
+    composer();
+    await act(async () => {
+      sendButton().click();
+    });
+    const often: Suggestion = { text: "확인", reply: null };
+    redraw("a", often);
+    expect(offeredText()).toBeNull();
+    redraw("a", null, true);
+    redraw("a", often);
+    expect(offeredText()).toBe("확인");
   });
 
   it("is not offered while a picture is open, so the empty box does not send it as a reply", () => {

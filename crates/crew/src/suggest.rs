@@ -10,8 +10,16 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-fn store() -> &'static Mutex<HashMap<String, String>> {
-    static STORE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+/// A suggestion, and the message id of the reply that made it: the same words
+/// on a later reply are another suggestion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub words: String,
+    pub reply: String,
+}
+
+fn store() -> &'static Mutex<HashMap<String, Suggestion>> {
+    static STORE: OnceLock<Mutex<HashMap<String, Suggestion>>> = OnceLock::new();
     STORE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -69,8 +77,8 @@ pub fn spend(agent: &str) {
 
 /// A reply the user sees in the bot's chat is sealed: remember the suggestion
 /// it carried (`raw` when its markers are still on it, else what `see` took),
-/// or forget the old one.
-pub fn on_reply(agent: &str, raw: &str) {
+/// or forget the old one. `reply` is its message id.
+pub fn on_reply(agent: &str, reply: &str, raw: &str) {
     let seen = pending().lock().ok().and_then(|mut m| m.remove(agent)?.pop());
     let found = crate::rows::next_say(raw)
         .or(seen)
@@ -78,7 +86,8 @@ pub fn on_reply(agent: &str, raw: &str) {
     if let Ok(mut m) = store().lock() {
         match found {
             Some(words) => {
-                m.insert(agent.to_string(), words);
+                let reply = reply.to_string();
+                m.insert(agent.to_string(), Suggestion { words, reply });
             }
             None => {
                 m.remove(agent);
@@ -89,14 +98,14 @@ pub fn on_reply(agent: &str, raw: &str) {
 
 /// The reply ended with no row of its own to seal. A marker may still have
 /// been all of it, or all that came after a question card; else the turn said
-/// nothing, and the suggestion on offer stays.
-pub fn on_no_reply(agent: &str) {
+/// nothing, and the suggestion on offer stays. `reply` is an id of its own.
+pub fn on_no_reply(agent: &str, reply: &str) {
     if pending().lock().is_ok_and(|m| m.contains_key(agent)) {
-        on_reply(agent, "");
+        on_reply(agent, reply, "");
     }
 }
 
-pub fn of(agent: &str) -> Option<String> {
+pub fn of(agent: &str) -> Option<Suggestion> {
     if !crate::paths::next_suggest() {
         return None;
     }
@@ -107,19 +116,23 @@ pub fn of(agent: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn words(agent: &str) -> Option<String> {
+        of(agent).map(|s| s.words)
+    }
+
     #[test]
     fn the_newest_reply_decides_and_the_switch_hides_it() {
         crate::paths::testing::with_home("suggest-store", || {
-            on_reply("a", "끝냈어요.\n[crew next: 머지해줘]");
-            assert_eq!(of("a").as_deref(), Some("머지해줘"));
-            on_reply("a", "다른 답이에요.");
-            assert_eq!(of("a"), None);
-            on_reply("a", "[crew next: 다시]");
+            on_reply("a", "m1", "끝냈어요.\n[crew next: 머지해줘]");
+            assert_eq!(words("a").as_deref(), Some("머지해줘"));
+            on_reply("a", "m1", "다른 답이에요.");
+            assert_eq!(words("a"), None);
+            on_reply("a", "m1", "[crew next: 다시]");
             crate::paths::write_next_suggest(false);
-            assert_eq!(of("a"), None);
-            on_reply("a", "[crew next: 꺼진 뒤]");
+            assert_eq!(words("a"), None);
+            on_reply("a", "m1", "[crew next: 꺼진 뒤]");
             crate::paths::write_next_suggest(true);
-            assert_eq!(of("a"), None);
+            assert_eq!(words("a"), None);
         });
     }
 
@@ -129,18 +142,18 @@ mod tests {
             // The row has its markers off by the time it is sealed.
             see("b", "끝냈어요.\n[crew next: 머지해줘]", false);
             see("b", "\n", false);
-            on_reply("b", "끝냈어요.");
-            assert_eq!(of("b").as_deref(), Some("머지해줘"));
+            on_reply("b", "m1", "끝냈어요.");
+            assert_eq!(words("b").as_deref(), Some("머지해줘"));
             // A line half said when its turn ended is not the next turn's.
             see("b", "[crew next: 끊긴 말]", false);
             begin("b");
-            assert_eq!(of("b").as_deref(), Some("머지해줘"));
-            on_no_reply("b");
-            assert_eq!(of("b").as_deref(), Some("머지해줘"));
+            assert_eq!(words("b").as_deref(), Some("머지해줘"));
+            on_no_reply("b", "m2");
+            assert_eq!(words("b").as_deref(), Some("머지해줘"));
             spend("b");
-            assert_eq!(of("b"), None);
-            on_reply("b", "답만 있어요.");
-            assert_eq!(of("b"), None);
+            assert_eq!(words("b"), None);
+            on_reply("b", "m1", "답만 있어요.");
+            assert_eq!(words("b"), None);
         });
     }
 }

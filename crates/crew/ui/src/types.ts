@@ -217,6 +217,8 @@ export type AgentInfo = {
   last_ts?: number;
   /** What the bot's last reply said the user could send next (the input box offers it). */
   suggest?: string | null;
+  /** The message id of the reply that said it: the same words later are another one. */
+  suggest_id?: string | null;
   /** Unknown command that chats. A terminal stub leaves this unset. */
   headless?: boolean;
   /** The last turn ended in an error with nothing said. Clears when the next turn starts. */

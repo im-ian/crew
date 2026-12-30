@@ -1352,6 +1352,10 @@ pub struct AgentInfo {
     /// suggestion. Gone when the next reply has none, or the setting is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggest: Option<String>,
+    /// The message id of the reply that said it. The same words on a later
+    /// reply are another suggestion, offered again after this one is put away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggest_id: Option<String>,
     /// Unknown command that chats, instead of a long-lived terminal.
     #[serde(default, skip_serializing_if = "is_false")]
     pub headless: bool,

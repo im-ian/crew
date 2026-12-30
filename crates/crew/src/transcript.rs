@@ -3727,7 +3727,7 @@ fn finish_pending(agent: &str, chat: &mut AgentChat) -> Option<ChatMessage> {
     let only_error = std::mem::take(&mut chat.only_error);
     let Some(idx) = chat.pending_idx.take() else {
         if chat.peer.is_none() && !users_line_waits(chat) {
-            crate::suggest::on_no_reply(agent);
+            crate::suggest::on_no_reply(agent, &new_id());
         }
         chat.expecting = false;
         chat.dirty = false;
@@ -3748,7 +3748,7 @@ fn finish_pending(agent: &str, chat: &mut AgentChat) -> Option<ChatMessage> {
     // teammate shows beside the chat, and an error is no reply: neither says
     // anything to the user.
     if chat.messages[idx].peer.is_none() && !only_error && !users_line_waits(chat) {
-        crate::suggest::on_reply(agent, &chat.messages[idx].text);
+        crate::suggest::on_reply(agent, &chat.messages[idx].id, &chat.messages[idx].text);
     }
     chat.messages[idx].text = strip_crew_markers(&chat.messages[idx].text)
         .trim_end()
@@ -10492,16 +10492,20 @@ mod tests {
             assert_eq!(messages(agent).last().unwrap().text, "끝냈어요.");
             seal_now(agent);
             assert_eq!(messages(agent).last().unwrap().text, "끝냈어요.");
-            assert_eq!(crate::suggest::of(agent).as_deref(), Some("머지해줘"));
+            assert_eq!(suggested(agent).as_deref(), Some("머지해줘"));
             // The user's next line spends it, and a turn with no words does
             // not bring it back.
             push_user(agent, "user", "다음");
-            assert_eq!(crate::suggest::of(agent), None);
+            assert_eq!(suggested(agent), None);
             begin_turn(agent);
             seal_now(agent);
-            assert_eq!(crate::suggest::of(agent), None);
+            assert_eq!(suggested(agent), None);
             drop_agent(agent);
         });
+    }
+
+    fn suggested(agent: &str) -> Option<String> {
+        crate::suggest::of(agent).map(|s| s.words)
     }
 
     /// What `pieces` leave: every text the row and the channel list showed on
@@ -10520,7 +10524,7 @@ mod tests {
         end_turn(agent);
         let rows = messages(agent);
         let text = rows.last().filter(|m| m.role == Role::Assistant).map(|m| m.text.clone()).unwrap_or_default();
-        let next = crate::suggest::of(agent);
+        let next = suggested(agent);
         drop_agent(agent);
         (shown, text, next)
     }
@@ -10634,7 +10638,7 @@ mod tests {
                 end_turn(agent);
                 let text = messages(agent).last().unwrap().text.clone();
                 assert!(text.ends_with("맞는 답") && !text.contains("crew"), "{text}");
-                assert_eq!(crate::suggest::of(agent).as_deref(), next, "{tail}");
+                assert_eq!(suggested(agent).as_deref(), next, "{tail}");
                 drop_agent(agent);
             }
         });
@@ -10656,7 +10660,7 @@ mod tests {
             }
             end_turn(agent);
             assert_eq!(messages(agent).last().unwrap().text, "살펴볼게요.\n\n끝.");
-            assert_eq!(crate::suggest::of(agent).as_deref(), Some("머지해줘"));
+            assert_eq!(suggested(agent).as_deref(), Some("머지해줘"));
             drop_agent(agent);
 
             push_user(agent, "user", "hi");
@@ -10666,7 +10670,7 @@ mod tests {
             on_assistant_delta(agent, "\n\n[crew next: ");
             on_assistant_delta(agent, "A로 해줘]");
             end_turn(agent);
-            assert_eq!(crate::suggest::of(agent).as_deref(), Some("A로 해줘"));
+            assert_eq!(suggested(agent).as_deref(), Some("A로 해줘"));
             assert!(messages(agent).iter().all(|m| !m.text.contains("crew next")));
             drop_agent(agent);
         });
@@ -10686,7 +10690,7 @@ mod tests {
                 maybe_seal(agent);
                 let last = messages(agent).last().map(|m| m.text.clone()).unwrap_or_default();
                 assert_eq!(last, if text.is_empty() { "hi" } else { text });
-                assert_eq!(crate::suggest::of(agent).as_deref(), next);
+                assert_eq!(suggested(agent).as_deref(), next);
                 assert!(store::with_resident(agent, |chat| chat.held_line.is_empty()).unwrap());
                 drop_agent(agent);
             }

@@ -2585,6 +2585,7 @@ pub fn agent_infos() -> Vec<AgentInfo> {
                 preview: None,
                 last_ts: 0,
                 suggest: None,
+                suggest_id: None,
                 headless: true,
                 failed: false,
                 asking: online && m.status == "asking",
