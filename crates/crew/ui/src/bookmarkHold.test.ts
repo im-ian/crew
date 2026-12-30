@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { holdMarks } from "./bookmarkHold";
+import { holdMarks, isMarked, samePicture } from "./bookmarkHold";
 import type { AgentInfo } from "./types";
 
 const list = (...bookmarks: string[]) => [{ id: "dev", bookmarks } as AgentInfo];
@@ -57,5 +57,36 @@ describe("a bookmark press against the bot list", () => {
     third.kept();
     const fourth = marks.press("dev", "b", false);
     expect(fourth.refused()).toBe(true);
+  });
+});
+
+describe("a picture path spelled two ways", () => {
+  // As the message writes it, and as a rendered page holds it.
+  const written = "/tmp/화면 모음/첫 그림.png";
+  const escaped = encodeURI(written);
+  const listed = (path?: string): AgentInfo[] => [
+    { id: "dev", bookmarked_parts: path ? [{ id: "a", part: { kind: "image", path } }] : [] } as unknown as AgentInfo,
+  ];
+  const marked = (agents: AgentInfo[], path: string) => isMarked(agents[0], "a", { kind: "image", path });
+
+  it("is one bookmark from the press, through the list, to taking it off", () => {
+    const marks = holdMarks();
+    const add = marks.press("dev", "a", true, { kind: "image", path: escaped });
+    add.kept();
+    // The daemon keeps it as the message writes it.
+    const after = marks.apply(listed(written), marks.ask());
+    expect(marked(after, escaped)).toBe(true);
+    expect(marked(after, written)).toBe(true);
+    const remove = marks.press("dev", "a", false, { kind: "image", path: escaped });
+    const during = marks.apply(listed(written), marks.ask());
+    expect(during[0].bookmarked_parts).toEqual([]);
+    remove.kept();
+    expect(marked(marks.apply(listed(), marks.ask()), escaped)).toBe(false);
+  });
+
+  it("keeps a plus and a name with a percent sign as they are", () => {
+    expect(samePicture("/a+b.png", "/a b.png")).toBe(false);
+    expect(samePicture("/100%.png", "/100%.png")).toBe(true);
+    expect(samePicture("/a%20b.png", "/a b.png")).toBe(true);
   });
 });

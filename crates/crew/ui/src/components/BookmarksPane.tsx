@@ -20,7 +20,7 @@ type Props = {
   groups: Group[];
   memo: BookmarkMemo;
   phone: boolean;
-  onOpen: (agent: string, id: string) => void;
+  onOpen: (agent: string, id: string, part?: BookmarkItem["part"]) => void;
   onRemove: (item: BookmarkItem) => void;
   onOpenRail?: () => void;
 };
@@ -175,7 +175,7 @@ export function BookmarksPane({
     const kind = item.attachment === "image" ? t("thread.picture") : t("archive.files");
     return (
       <li key={key} className="bm-row">
-        <button type="button" className="bm-open" onClick={() => onOpen(item.agent, item.id)}>
+        <button type="button" className="bm-open" onClick={() => onOpen(item.agent, item.id, item.part)}>
           {face(item.agent, "bm-face")}
           <span className="bm-text">
             <span className="bm-line">

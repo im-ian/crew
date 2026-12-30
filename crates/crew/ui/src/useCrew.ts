@@ -217,6 +217,8 @@ export function useCrew() {
   const [pendingRenameId, setPendingRenameId] = useState<string | null>(null);
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  /** The picture or card the jump is to, inside that message. */
+  const [highlightPart, setHighlightPart] = useState<BookmarkPart | null>(null);
   const highlightRef = useRef(highlightId);
   highlightRef.current = highlightId;
   /** Waiting cards that sit above the loaded rows, per chat. */
@@ -269,6 +271,8 @@ export function useCrew() {
   const shownRows = useRef(new Map<string, ChatMessage[]>());
   const [olderRows, setOlderRows] = useState(0);
   const loadingOlder = useRef(false);
+  /** Settles when the page being brought in above is in. */
+  const olderRun = useRef<Promise<void> | null>(null);
   const pollMessages = useRef(oneAtATime()).current;
   const pollPing = useRef(oneAtATime()).current;
   const pollList = useRef(oneAtATime()).current;
@@ -658,7 +662,7 @@ export function useCrew() {
   }
 
   /** `focus: false` leaves the keys where they are, as a click on a split half does. */
-  function selectAgent(id: string, highlight: string | null = null, focus = true) {
+  function selectAgent(id: string, highlight: string | null = null, focus = true, part: BookmarkPart | null = null) {
     closeBookmarks();
     // The chat may already be open, so the selection effect would not run.
     setPinnedGroup(null);
@@ -667,6 +671,7 @@ export function useCrew() {
     setSelectedKind("agent");
     setStick(!highlight);
     setHighlightId(highlight);
+    setHighlightPart(part);
     closePane();
     if (focus) focusComposer();
     void refreshMessages();
@@ -1455,15 +1460,15 @@ export function useCrew() {
   }
 
   /**
-   * A jump to `need` found nothing. When the retention setting has removed
-   * rows of this chat and the row is in none of what is left, say so and go
-   * back to the newest line.
+   * A jump to `need` found nothing. When the row is nowhere in the chat (the
+   * retention setting removed it, or it was taken back), say so and go back to
+   * the newest line.
    */
   async function noteRemoved(id: string, need: string) {
     if (shownRows.current.get(id)?.some((m) => m.id === need)) return;
     const page = await api.getMessagesPage(id, { tail: 1, need }).catch(() => null);
-    if (!page?.cut || page.messages.some((m) => m.id === need)) return;
-    if (selectedRef.current.id !== id) return;
+    if (!page || page.messages.some((m) => m.id === need)) return;
+    if (selectedRef.current.id !== id || highlightRef.current !== need) return;
     setHighlightId(null);
     setStick(true);
     showToast(t("retention.gone"), "warn");
@@ -1475,11 +1480,21 @@ export function useCrew() {
    * the rows already held.
    */
   const fetchAbove = useCallback(async (need: string | null) => {
+    // A jump waits for the page on its way, then asks for what is still missing.
+    // A scroll does not: it asks again by itself.
+    while (olderRun.current) {
+      if (!need) return;
+      await olderRun.current;
+      // Given up, or gone to another chat, while it waited.
+      if (highlightRef.current !== need) return;
+    }
     const { id } = selectedRef.current;
-    if (!id || loadingOlder.current) return;
+    if (!id) return;
     const win = windows.current.get(id);
     if (!win || win.start === 0) return;
     loadingOlder.current = true;
+    let done = () => {};
+    olderRun.current = new Promise<void>((resolve) => (done = resolve));
     let again = false;
     try {
       const page = await api.getMessagesPage(id, {
@@ -1509,9 +1524,18 @@ export function useCrew() {
       keep(id, merged.rows, merged.win);
       show(id);
     } catch {
-      // The next scroll or jump asks again.
+      // The next scroll asks again. A jump is given up, unless the reader has
+      // since gone to another chat or line: its flash would wait for this row,
+      // and pull them to it whenever it happened to load.
+      if (need && selectedRef.current.id === id && highlightRef.current === need) {
+        highlightRef.current = null;
+        setHighlightId(null);
+        showToast(tRef.current("thread.messageLoadFailed"), "error");
+      }
     } finally {
       loadingOlder.current = false;
+      olderRun.current = null;
+      done();
       if (again) await fetchAbove(need);
     }
   }, []);
@@ -2590,10 +2614,12 @@ export function useCrew() {
     searchHits,
     openSearchHit,
     highlightId,
+    highlightPart,
     clearHighlight: () => setHighlightId(null),
     highlightMessage: (id: string) => {
       setStick(false);
       setHighlightId(id);
+      setHighlightPart(null);
     },
     stick,
     setStick,

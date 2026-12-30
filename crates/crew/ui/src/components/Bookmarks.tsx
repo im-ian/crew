@@ -1,18 +1,19 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bookmark } from "../icons";
+import { isMarked, markKey } from "../bookmarkHold";
 import { useT } from "../LocaleContext";
-import { decodePathPercents } from "../markdown";
 import type { AgentInfo, BookmarkPart } from "../types";
 
-/** What the user's own press just did to a message, for as long as it moves. */
+/** What the user's own press just did to a message or a part of it, for as long as it moves. */
 type Move = { on: boolean; late: boolean };
 type Value = {
-  marked: ReadonlySet<string>;
-  /** The bookmarked pictures, by message and path. */
-  pictured: ReadonlySet<string>;
+  bot: AgentInfo;
+  /** By `markKey`, or `groupKey` for a picture group: each moves on its own. */
   moves: ReadonlyMap<string, Move>;
-  /** A press on the message's words, or on the pictures `paths`, which move as `key`. */
-  set: (key: string, id: string, on: boolean, late: boolean, paths?: string[]) => void;
+  /** A press. `late`: the balloon is still swinging back from a swipe. */
+  set: (id: string, on: boolean, late?: boolean, part?: BookmarkPart) => void;
+  /** A press on a picture group: all of `paths` move as one. */
+  setAll: (id: string, on: boolean, late: boolean, paths: string[], change: string[]) => void;
 };
 
 /** Longer than the longest of the bookmark animations in styles.css. */
@@ -23,17 +24,18 @@ const BookmarkContext = createContext<Value | null>(null);
 const movingClass = (move: Move | undefined, on: boolean) =>
   !move || move.on !== on ? "" : on ? (move.late ? " bookmark-in is-late" : " bookmark-in") : " bookmark-out";
 
-const pictureKey = (id: string, path: string) => id + "\n" + decodePathPercents(path);
+const picture = (path: string): BookmarkPart => ({ kind: "image", path });
+const groupKey = (id: string, paths: string[]) => JSON.stringify([id, ...paths]);
 
-/** One chat's bookmarked messages. Without `onSet` its balloons take none. */
+const CARD: BookmarkPart = { kind: "card" };
+
+/** One chat's bookmarks. Without `onSet` its balloons and cards take none. */
 export function BookmarkProvider({
-  ids,
-  parts,
+  agent,
   onSet,
   children,
 }: {
-  ids?: string[];
-  parts?: AgentInfo["bookmarked_parts"];
+  agent?: AgentInfo | null;
   onSet?: (id: string, on: boolean, part?: BookmarkPart) => void;
   children: ReactNode;
 }) {
@@ -41,65 +43,70 @@ export function BookmarkProvider({
   latest.current = onSet;
   const can = !!onSet;
   // Only a press writes here. A list from the daemon, another device's change
-  // or a chat being opened changes `ids` alone, so none of them move.
+  // or a chat being opened changes `bot` alone, so none of them move.
   const [moves, setMoves] = useState<ReadonlyMap<string, Move>>(() => new Map());
   const timers = useRef(new Map<string, number>()).current;
   useEffect(() => () => timers.forEach((timer) => window.clearTimeout(timer)), [timers]);
-  const press = useRef((key: string, id: string, on: boolean, late: boolean, paths?: string[]) => {
-    window.clearTimeout(timers.get(key));
-    setMoves((was) => new Map(was).set(key, { on, late }));
+  const start = useRef((at: string, on: boolean, late: boolean) => {
+    window.clearTimeout(timers.get(at));
+    setMoves((was) => new Map(was).set(at, { on, late }));
     timers.set(
-      key,
+      at,
       window.setTimeout(() => {
-        timers.delete(key);
+        timers.delete(at);
         setMoves((was) => {
           const next = new Map(was);
-          next.delete(key);
+          next.delete(at);
           return next;
         });
       }, BOOKMARK_MOVE_MS),
     );
-    if (!paths) latest.current?.(id, on);
-    else paths.forEach((path) => latest.current?.(id, on, { kind: "image", path }));
   }).current;
-  const key = (ids ?? []).join("\n");
-  const pictures = JSON.stringify(
-    (parts ?? []).flatMap((m) => (m.part.kind === "image" ? [pictureKey(m.id, m.part.path)] : [])),
-  );
+  const press = useRef((id: string, on: boolean, late = false, part?: BookmarkPart) => {
+    start(markKey(id, part), on, late);
+    latest.current?.(id, on, part);
+  }).current;
+  const pressAll = useRef((id: string, on: boolean, late: boolean, paths: string[], change: string[]) => {
+    start(groupKey(id, paths), on, late);
+    change.forEach((path) => latest.current?.(id, on, picture(path)));
+  }).current;
+  // The list polls: the same marks must not redraw every line.
+  const key = JSON.stringify([agent?.bookmarks ?? [], agent?.bookmarked_parts ?? []]);
   const value = useMemo<Value | null>(
-    () =>
-      can
-        ? { marked: new Set(key ? key.split("\n") : []), pictured: new Set(JSON.parse(pictures)), moves, set: press }
-        : null,
-    [can, key, pictures, moves, press],
+    () => (can && agent ? { bot: agent, moves, set: press, setAll: pressAll } : null),
+    [can, agent?.id, key, moves, press, pressAll],
   );
   return <BookmarkContext.Provider value={value}>{children}</BookmarkContext.Provider>;
 }
 
 /**
- * One message's bookmark, for anything that draws it: `on`, `set`, and the
- * class that moves its icon after the user's own press (styles.css,
- * `.bookmark-in` and `.bookmark-out`). A refused save flips `on` back, and
- * the class only goes with the way that was pressed, so nothing moves again.
- * With `pictures` it is that group's: `on` when all of them are. Null where bookmarks are not taken.
+ * The bookmark of message `id`, or of one part of it, for anything that draws
+ * it: `on`, `set`, and the class that moves its icon after the user's own press
+ * (styles.css, `.bookmark-in` and `.bookmark-out`). A refused save flips `on`
+ * back, and the class only goes with the way that was pressed, so nothing moves
+ * again. With a list of pictures it is that group's: `on` when all of them are.
+ * Null where bookmarks are not taken.
  */
-export function useBookmark(id: string, pictures?: string[]) {
+export function useBookmark(id: string, of?: BookmarkPart | string[]) {
   const bookmarks = useContext(BookmarkContext);
   if (!bookmarks) return null;
-  const has = (path: string) => bookmarks.pictured.has(pictureKey(id, path));
-  const on = !pictures ? bookmarks.marked.has(id) : pictures.every(has);
-  const key = pictures ? id + "\n" + pictures.join("\n") : id;
-  const move = bookmarks.moves.get(key);
-  const moving = movingClass(move, on);
+  const pictures = Array.isArray(of) ? of : undefined;
+  const part = Array.isArray(of) ? undefined : of;
+  const has = (path: string) => isMarked(bookmarks.bot, id, picture(path));
+  const on = pictures ? pictures.every(has) : isMarked(bookmarks.bot, id, part);
+  const moving = movingClass(bookmarks.moves.get(pictures ? groupKey(id, pictures) : markKey(id, part)), on);
   return {
     on,
     moving,
     has,
     /** One of the group's pictures is moving from a press of its own. */
-    oneMoving: !!pictures?.some((path) => bookmarks.moves.has(id + "\n" + path)),
+    oneMoving: !!pictures?.some((path) => bookmarks.moves.has(markKey(id, picture(path)))),
     /** `only` presses one picture of the group. */
-    set: (to: boolean, late = false, only?: string) =>
-      bookmarks.set(only ? id + "\n" + only : key, id, to, late, only ? [only] : pictures?.filter((path) => has(path) !== to)),
+    set: (to: boolean, late = false, only?: string) => {
+      if (only) bookmarks.set(id, to, late, picture(only));
+      else if (pictures) bookmarks.setAll(id, to, late, pictures, pictures.filter((path) => has(path) !== to));
+      else bookmarks.set(id, to, late, part);
+    },
   };
 }
 
@@ -107,9 +114,9 @@ export function useBookmark(id: string, pictures?: string[]) {
  * Bookmark or unbookmark, in a balloon's buttons. Shown under a tapped balloon
  * on a touch screen; a swipe and the right click menu press it everywhere.
  */
-export function BookmarkButton({ id, pictures }: { id: string; pictures?: string[] }) {
+export function BookmarkButton({ id, part, pictures }: { id: string; part?: BookmarkPart; pictures?: string[] }) {
   const t = useT();
-  const bookmark = useBookmark(id, pictures);
+  const bookmark = useBookmark(id, pictures ?? part);
   if (!bookmark) return null;
   const { on, moving } = bookmark;
   const label = t(on ? "bookmark.remove" : "bookmark.add");
@@ -134,11 +141,11 @@ export function BookmarkButton({ id, pictures }: { id: string; pictures?: string
 }
 
 /**
- * The small mark on a bookmarked message's balloon, or on any box that is
- * `position: relative`. After the user takes it off it stays to fade out.
+ * The small mark on a bookmarked message's balloon or card, or on any box that
+ * is `position: relative`. After the user takes it off it stays to fade out.
  */
-export function BookmarkMark({ id, pictures }: { id: string; pictures?: string[] }) {
-  const bookmark = useBookmark(id, pictures);
+export function BookmarkMark({ id, part, pictures }: { id: string; part?: BookmarkPart; pictures?: string[] }) {
+  const bookmark = useBookmark(id, pictures ?? part);
   if (!bookmark || (!bookmark.on && !bookmark.moving)) return null;
   return <Mark {...bookmark} />;
 }
@@ -165,9 +172,8 @@ export function ShotMark({ written }: { written: string[] }) {
   const row = useContext(ShotMarks);
   const bookmarks = useContext(BookmarkContext);
   if (!row?.each || !bookmarks) return null;
-  const keys = written.map((path) => pictureKey(row.id, path));
-  const on = keys.some((key) => bookmarks.pictured.has(key));
-  const move = written.map((path) => bookmarks.moves.get(row.id + "\n" + path)).find(Boolean);
+  const on = written.some((path) => isMarked(bookmarks.bot, row.id, picture(path)));
+  const move = written.map((path) => bookmarks.moves.get(markKey(row.id, picture(path)))).find(Boolean);
   const moving = movingClass(move, on);
   return on || moving ? <Mark on={on} moving={moving} /> : null;
 }
@@ -176,9 +182,38 @@ export function ShotMark({ written }: { written: string[] }) {
 export function ShotCell({ written, children }: { written: string; children: ReactNode }) {
   if (!useContext(ShotMarks)) return <>{children}</>;
   return (
-    <span className="md-lone">
+    <span className="md-lone" data-shot={JSON.stringify([written])}>
       {children}
       <ShotMark written={[written]} />
     </span>
+  );
+}
+
+type CardValue = { on: boolean; toggle: () => void };
+
+const CardContext = createContext<CardValue | null>(null);
+
+/** The bookmark of the card being drawn, for its own menu. */
+export const useCardBookmark = () => useContext(CardContext);
+
+/**
+ * A message's cards, with their mark and, under a tapped card on a touch
+ * screen, their bookmark button. The right click menu presses that button too.
+ * Nothing of the card goes into the bookmark: it names the message.
+ */
+export function CardRow({ id, time, children }: { id: string; time?: ReactNode; children: ReactNode }) {
+  const bookmark = useBookmark(id, CARD);
+  const card = bookmark ? { on: bookmark.on, toggle: () => bookmark.set(!bookmark.on) } : null;
+  return (
+    <div className="card-row">
+      <CardContext.Provider value={card}>{children}</CardContext.Provider>
+      <BookmarkMark id={id} part={CARD} />
+      {card ? (
+        <div className="msg-actions">
+          {time}
+          <BookmarkButton id={id} part={CARD} />
+        </div>
+      ) : null}
+    </div>
   );
 }

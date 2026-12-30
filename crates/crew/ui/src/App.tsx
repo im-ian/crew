@@ -1099,6 +1099,7 @@ export function App() {
           onSnooze={(agentId, messageId, until, when) => crew.snoozeChoice(agentId, messageId, until, when)}
           onHandOff={(agentId, messageId, to, note) => crew.handOffChoice(agentId, messageId, to, note)}
           highlightId={crew.highlightId}
+          highlightPart={crew.highlightPart}
           onHighlightDone={crew.clearHighlight}
           openedRead={crew.openedRead}
           ready={!!liveRows || !!rows || crew.messagesFor === crew.selected}
@@ -1334,7 +1335,7 @@ export function App() {
             groups={crew.groups}
             memo={bookmarkMemo.current}
             phone={mobile}
-            onOpen={(agent, id) => crew.selectAgent(agent, id)}
+            onOpen={(agent, id, part) => crew.selectAgent(agent, id, true, part ?? null)}
             onRemove={(item) => crew.setBookmark(item.agent, item.id, false, item.part)}
             onOpenRail={mobile ? () => setRailOpen(true) : undefined}
           />

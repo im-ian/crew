@@ -637,7 +637,7 @@ function AlbumImage({
   onOpen: (path: string | null, src: string) => void;
 }) {
   return (
-    <span className="md-shot">
+    <span className="md-shot" data-shot={JSON.stringify(written)}>
       <RegionMark path={shot.path ?? null} literal={literal} place="corner" />
       <LocalImg
         path={shot.path ?? null}
