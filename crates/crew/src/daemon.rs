@@ -26645,6 +26645,36 @@ line '{"type":"result","subtype":"success","is_error":false,"result":""}'"#);
         });
     }
 
+    /// A group's lead has teammates' lines waiting most of the time. They, and
+    /// a routine's, are not the user's next words: what it says to the user is
+    /// still followed by its suggestion, which their turns then leave.
+    #[test]
+    fn teammates_waiting_lines_do_not_hide_the_suggestion() {
+        paths::testing::with_home("next-mates-wait", || {
+            let [bot, mate] = ["bot", "mate"].map(test_id);
+            claude_bot(&mate);
+            headless_status(&mate, AgentStatus::Working);
+            suggesting_bot(&bot);
+            turn_as("user", &bot, &mate, "제안 없이");
+            headless_status(&bot, AgentStatus::Working);
+            tell_agent_origin(&mate, &bot, "제안(팀원 말)", None, false, &mut VecDeque::new()).unwrap();
+            let row = crate::transcript::push_routine(&bot, "아침", "조용히");
+            submit_delivery(&bot, &crate::protocol::routine_envelope("아침", "조용히"), true, Some(row.id), TurnOrigin::routine("아침")).unwrap();
+            assert_eq!(crate::transcript::queued_rows(&bot).len(), 2);
+            crate::transcript::begin_turn(&bot);
+            crate::transcript::on_assistant_delta(&bot, "끝냈어요.\n[crew next: 머지해줘]");
+            crate::transcript::end_turn(&bot);
+            assert_eq!(suggested(&bot).as_deref(), Some("머지해줘"));
+            headless_status(&bot, AgentStatus::Idle);
+            pump_inbox(&bot);
+            eventually(Duration::from_secs(5), "the lines never went", || {
+                crate::transcript::queued_rows(&bot).is_empty() && !agent_busy(&bot).unwrap()
+            });
+            assert_eq!(suggested(&bot).as_deref(), Some("머지해줘"));
+            part(&[&bot, &mate]);
+        });
+    }
+
     /// The user's words end the suggestion at once, also when the bot is busy
     /// and they wait. What the turn under way suggests then is not offered:
     /// the user has said what comes next.
