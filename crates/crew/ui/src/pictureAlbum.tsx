@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { api } from "./api";
-import { isMediaBlock, splitBubbles } from "./bubbles";
+import { bubbleRuns, isMediaBlock, splitBubbles } from "./bubbles";
 import { workDir } from "./fileRef";
 import { mediaKind, mediaSrc, messageDefinitions, missingReason, renderMarkdown, resolveLocalPath } from "./markdown";
 import { replyBody } from "./reply";
@@ -174,22 +174,23 @@ function buildAlbum(pieces: Piece[]): Album {
 }
 
 /**
- * Pictures one chat message draws, media blocks first and then the balloons,
- * which is the order the thread paints them. A video is not a neighbour.
+ * Pictures one chat message draws, in the order written, which is the order the
+ * thread paints them. A video is not a neighbour.
  */
 function incomingPieces(message: ChatMessage, baseDir: string | undefined): Piece[] {
   const body = replyBody(shownText(message));
   const defs = messageDefinitions(body) || undefined;
-  const raw = splitBubbles(body);
-  const media = raw.filter((part) => isMediaBlock(part));
-  const parts = raw.filter((part) => !isMediaBlock(part));
-  const pieces: Piece[] = [];
-  media.forEach((text, i) => pieces.push({ key: mediaKey(message.id, i), text, defs, baseDir }));
-  parts.forEach((text, i) => pieces.push({ key: partKey(message.id, i), text, defs, baseDir }));
-  return pieces;
+  return bubbleRuns(splitBubbles(body)).flatMap((run) =>
+    run.parts.map((text, i) => ({
+      key: (run.media ? mediaKey : partKey)(message.id, run.at + i),
+      text,
+      defs,
+      baseDir,
+    })),
+  );
 }
 
-/** A user's row: the same media blocks, then the words joined into one balloon. */
+/** A user's row: media blocks first, then the words joined into one balloon. */
 function userPieces(message: ChatMessage, baseDir: string | undefined): Piece[] {
   const body = replyBody(message.text || "");
   const raw = splitBubbles(body);
@@ -235,7 +236,7 @@ export function chatAlbum(
   return buildAlbum(pieces);
 }
 
-/** The side chat draws each paragraph in order, without lifting pictures above the words. */
+/** The side chat draws each paragraph in order, pictures inside their balloons. */
 export function peekAlbum(
   rows: readonly ChatMessage[],
   dir: (message: ChatMessage) => string | undefined,

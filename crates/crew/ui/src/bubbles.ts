@@ -64,11 +64,29 @@ export function splitBubbles(text: string): string[] {
 const IMAGE_LINE = /^!\[[^\]]*\]\((?:<[^>\n]+>|[^)\s]+)(?:\s+"[^"]*")?\)\s*$/;
 const AV_LINE = /^\[[^\]]*\]\((?:<[^>\n]+>|[^)\s]+)\s+"(?:video|audio)"\)\s*$/;
 
-/** A block the thread draws above the balloon: pictures, video, and audio. */
+/** A block the thread draws outside a balloon: pictures, video, and audio. */
 export function isMediaBlock(text: string): boolean {
   const lines = text
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
   return lines.length > 0 && lines.every((line) => IMAGE_LINE.test(line) || AV_LINE.test(line));
+}
+
+/** Neighbouring balloons of one kind. `at` counts within that kind, from the first one in the run. */
+export type BubbleRun = { media: boolean; at: number; parts: string[] };
+
+/** A bot reply's blocks in the order written: words, pictures, words. */
+export function bubbleRuns(blocks: string[]): BubbleRun[] {
+  const runs: BubbleRun[] = [];
+  let media = 0;
+  let words = 0;
+  for (const block of blocks) {
+    const isMedia = isMediaBlock(block);
+    const at = isMedia ? media++ : words++;
+    const last = runs[runs.length - 1];
+    if (last && last.media === isMedia) last.parts.push(block);
+    else runs.push({ media: isMedia, at, parts: [block] });
+  }
+  return runs;
 }
