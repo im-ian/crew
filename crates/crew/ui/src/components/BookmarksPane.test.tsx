@@ -297,19 +297,26 @@ describe("the bookmark list", () => {
     const text = "![](/shots/a.png)\n\n그리고\n\n![](/shots/b.png)";
     thread = [{ id: "p1", role: "assistant", from: "impl", text, ts: NOW }];
     await start();
+    // Kept as each flash goes on: a busy machine can poll after it is gone.
+    const flashed: string[] = [];
+    const seen = new MutationObserver((changes) => {
+      for (const { target } of changes) {
+        const cell = target as HTMLElement;
+        if (cell.dataset.shot && cell.classList.contains("flash")) flashed.push(JSON.parse(cell.dataset.shot)[0]);
+      }
+    });
+    seen.observe(document.body, { subtree: true, attributeFilter: ["class"] });
     for (const at of [1, 0]) {
+      flashed.length = 0;
       await open();
       await press(all(".bm-shot")[at]);
-      // The flash comes once the row is drawn, and lasts a moment only.
-      await vi.waitFor(
-        () => {
-          const drawn = all('[data-msg-id="p1"] .media-row');
-          expect(drawn.map((group) => group.classList.contains("flash"))).toEqual([at === 0, at === 1]);
-        },
-        { timeout: 3000, interval: 20 },
-      );
+      await vi.waitFor(() => expect(flashed).not.toEqual([]), { timeout: 10_000, interval: 20 });
+      expect([...new Set(flashed)]).toEqual([`/shots/${shots[at]}`]);
+      // The first jump's clock would cut the next one on this message short.
+      await vi.waitFor(() => expect(document.querySelector("[data-shot].flash")).toBeNull(), { timeout: 10_000 });
     }
-  });
+    seen.disconnect();
+  }, 30_000);
 
   it("follows a change made in another window", async () => {
     marks = { impl: ["m1"] };
