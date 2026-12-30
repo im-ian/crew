@@ -3250,6 +3250,10 @@ fn commit_row_as(agent: &str, mut msg: ChatMessage, expect: bool, given_id: bool
             finish_pending(agent, chat)
         };
         chat.messages.push(msg.clone());
+        // After the seal: a terminal's reply ends as the user writes again.
+        if msg.role == Role::User && msg.from == "user" {
+            crate::suggest::spend(agent);
+        }
         if !chat.hold {
             chat.expecting = expect;
             chat.dirty = false;
@@ -3351,9 +3355,7 @@ pub fn cancel_expect(agent: &str) {
 
 pub fn begin_turn(agent: &str) -> u64 {
     forget_ended_subagents(agent);
-    // The last reply's suggestion belongs to that reply: a turn that ends
-    // with no words must not bring it back.
-    crate::suggest::forget(agent);
+    crate::suggest::begin(agent);
     store::with_loaded(agent, |chat| {
         chat.turn_gen = chat.turn_gen.wrapping_add(1);
         chat.tool_ids.clear();
@@ -3361,6 +3363,7 @@ pub fn begin_turn(agent: &str) -> u64 {
         // turn's result starts.
         chat.result_from = 0;
         chat.held_line.clear();
+        chat.only_error = false;
         chat.expecting = true;
         chat.hold = true;
         chat.last_byte = Instant::now();
@@ -3386,6 +3389,12 @@ pub fn end_turn_gen(agent: &str, gen: Option<u64>) {
     }
     store::with_resident(agent, |chat| chat.hold = false);
     seal_now(agent);
+}
+
+/// The turn said nothing but the error it ended on, which shows as its reply.
+pub fn on_turn_error(agent: &str, text: &str) {
+    store::with_resident(agent, |chat| chat.only_error = true);
+    on_assistant_delta(agent, text);
 }
 
 pub fn on_assistant_delta(agent: &str, chunk: &str) {
@@ -3704,13 +3713,22 @@ fn seal_now(agent: &str) {
     }
 }
 
+/// The user has said what comes next already, and it waits for its turn: the
+/// reply that ends before it has nothing to suggest.
+fn users_line_waits(chat: &AgentChat) -> bool {
+    chat.messages.iter().any(|m| m.queued && m.role == Role::User)
+}
+
 fn finish_pending(agent: &str, chat: &mut AgentChat) -> Option<ChatMessage> {
     chat.hold = false;
     let result_from = std::mem::take(&mut chat.result_from);
     chat.sealed_result = None;
     settle_held_line(agent, chat);
+    let only_error = std::mem::take(&mut chat.only_error);
     let Some(idx) = chat.pending_idx.take() else {
-        crate::suggest::on_no_reply(agent);
+        if chat.peer.is_none() && !users_line_waits(chat) {
+            crate::suggest::on_no_reply(agent);
+        }
         chat.expecting = false;
         chat.dirty = false;
         chat.echo_skip.clear();
@@ -3726,8 +3744,12 @@ fn finish_pending(agent: &str, chat: &mut AgentChat) -> Option<ChatMessage> {
             chat.sealed_result = Some((chat.messages[idx].id.clone(), tail));
         }
     }
-    // Before the markers go: the suggestion rides on one of them.
-    crate::suggest::on_reply(agent, &chat.messages[idx].text);
+    // Before the markers go: the suggestion rides on one of them. A reply to a
+    // teammate shows beside the chat, and an error is no reply: neither says
+    // anything to the user.
+    if chat.messages[idx].peer.is_none() && !only_error && !users_line_waits(chat) {
+        crate::suggest::on_reply(agent, &chat.messages[idx].text);
+    }
     chat.messages[idx].text = strip_crew_markers(&chat.messages[idx].text)
         .trim_end()
         .to_string();
@@ -10471,9 +10493,11 @@ mod tests {
             seal_now(agent);
             assert_eq!(messages(agent).last().unwrap().text, "끝냈어요.");
             assert_eq!(crate::suggest::of(agent).as_deref(), Some("머지해줘"));
-            // The next turn ends with no words: the old one is not offered.
-            begin_turn(agent);
+            // The user's next line spends it, and a turn with no words does
+            // not bring it back.
+            push_user(agent, "user", "다음");
             assert_eq!(crate::suggest::of(agent), None);
+            begin_turn(agent);
             seal_now(agent);
             assert_eq!(crate::suggest::of(agent), None);
             drop_agent(agent);
