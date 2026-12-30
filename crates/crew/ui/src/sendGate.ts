@@ -46,6 +46,9 @@ export function queueActions(m: {
   return { edit: open, cancel: open };
 }
 
+/** What was pressed on a waiting line and has no answer yet. */
+export type QueueAct = "cancel" | "send" | "edit";
+
 /** A row id for a send, made here so the daemon's row can keep it. */
 export function sendRowId(seq: number, now: number, rand = Math.random()): string {
   return `u-${now}-${seq}-${Math.floor(rand * 0xffffff).toString(36)}`;

@@ -4381,7 +4381,9 @@ button.sys-note:focus-visible {
   margin-right: var(--space-4);
 }
 .queue-cancel {
-  padding: 0;
+  /* The words are 12px tall: the press reaches past them, without moving them. */
+  margin: -5px -3px -10px;
+  padding: 5px 3px 10px;
   border: 0;
   background: none;
   color: inherit;

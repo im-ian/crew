@@ -1085,6 +1085,7 @@ export function App() {
             void crew.approveAgent(allow, id, !!always)
           }
           onCancelQueued={(id) => void crew.cancelQueued(id)}
+          queueActs={crew.queueActs}
           onEditQueued={(id, text, replies, skills) =>
             composerRef.current?.edit(id, text, replies, skills)
           }

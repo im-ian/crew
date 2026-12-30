@@ -24,6 +24,7 @@ import {
   withUnaccepted,
   sendWaits,
   type HeldSend,
+  type QueueAct,
 } from "./sendGate";
 import { randomFace } from "./avatar";
 import { freeBotName, loadBotDefault } from "./botDefault";
@@ -303,8 +304,8 @@ export function useCrew() {
   const islandsRef = useRef<IslandNotice[]>([]);
   const islandSeq = useRef(0);
   const botSnaps = useRef(new Map<string, BotSnap>());
-  const cancelling = useRef(new Set<string>());
-  const sendingQueued = useRef(new Set<string>());
+  const actingQueued = useRef(new Set<string>());
+  const [queueActs, setQueueActs] = useState<Record<string, QueueAct>>({});
   const heldSends = useRef<HeldSend[]>([]);
   const sendSeq = useRef(0);
 
@@ -1690,38 +1691,44 @@ export function useCrew() {
     }
   }
 
-  async function cancelQueued(messageId: string) {
+  /** A waiting line's button shows as pressed from the click until the daemon answers. */
+  function markQueued(messageId: string, act: QueueAct | null) {
+    setQueueActs(({ [messageId]: _, ...rest }) => (act ? { ...rest, [messageId]: act } : rest));
+  }
+
+  async function actOnQueued(messageId: string, act: "cancel" | "send") {
     const { id } = selectedRef.current;
-    // A double click would otherwise report the first cancel's row as gone.
-    if (!id || cancelling.current.has(messageId)) return;
-    cancelling.current.add(messageId);
+    // A double click would otherwise report the first press's row as gone.
+    if (!id || actingQueued.current.has(messageId)) return;
+    actingQueued.current.add(messageId);
+    markQueued(messageId, act);
+    let done = false;
     try {
-      await api.cancelQueued(id, messageId);
+      await (act === "cancel" ? api.cancelQueued : api.sendQueued)(id, messageId);
+      done = true;
       await refreshMessages();
     } catch (err) {
-      showError(err);
+      if (!done && errMsg(err).includes("no longer waiting")) {
+        showToast(t(act === "cancel" ? "thread.cancelTooLate" : "thread.sendTooLate"), "warn");
+      } else {
+        showError(err);
+      }
+      await refreshMessages().catch(showError);
     } finally {
-      cancelling.current.delete(messageId);
+      actingQueued.current.delete(messageId);
+      // A cancelled row is on its way out: its buttons must not come back
+      // while an older poll still draws it.
+      if (!done || act === "send") markQueued(messageId, null);
     }
   }
 
-  async function sendQueued(messageId: string) {
-    const { id } = selectedRef.current;
-    if (!id || sendingQueued.current.has(messageId)) return;
-    sendingQueued.current.add(messageId);
-    try {
-      await api.sendQueued(id, messageId);
-      await refreshMessages();
-    } catch (err) {
-      showError(err);
-    } finally {
-      sendingQueued.current.delete(messageId);
-    }
-  }
+  const cancelQueued = (messageId: string) => actOnQueued(messageId, "cancel");
+  const sendQueued = (messageId: string) => actOnQueued(messageId, "send");
 
   async function editQueued(messageId: string, raw: string, skills?: SkillUse[]): Promise<EditResult> {
     const { id } = selectedRef.current;
     if (!id) return "failed";
+    markQueued(messageId, "edit");
     try {
       await api.editQueued(id, messageId, raw, skills);
     } catch (err) {
@@ -1730,6 +1737,8 @@ export function useCrew() {
       // keeps the edit open, so it cannot go out twice.
       const rows = await api.getMessages(id).catch(() => null);
       return rows && !rows.find((m) => m.id === messageId)?.queued ? "gone" : "failed";
+    } finally {
+      markQueued(messageId, null);
     }
     void refreshMessages().catch(showError);
     return "saved";
@@ -2721,6 +2730,7 @@ export function useCrew() {
     stopAgent,
     cancelQueued,
     editQueued,
+    queueActs,
     sendQueued,
     approveAgent,
     answerChoice,
