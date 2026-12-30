@@ -103,6 +103,8 @@ async function redraw(message: ChatMessage) {
 
 const $ = (at: string) => document.querySelector<HTMLElement>(at)!;
 const all = (at: string) => [...document.querySelectorAll<HTMLElement>(at)];
+/** Which of the gallery's cells wear a mark. */
+const marked = () => all(".media-row .md-shot").map((cell) => !!cell.querySelector(".bookmark-mark:not(.bookmark-out)"));
 const click = (el: Element) => act(async () => (el as HTMLElement).click());
 const rightClick = (el: Element) =>
   act(async () => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })));
@@ -237,10 +239,11 @@ describe("a picture bookmark", () => {
     expect(onBookmark.mock.calls.map((c) => c[1])).toEqual([false, false]);
   });
 
-  it("adds only the missing ones to a partly kept group, which already has the mark", async () => {
+  it("adds only the missing ones to a partly kept group, which marks the kept picture", async () => {
     shown = keeps("/tmp/a.png");
     await draw(said(PICS));
-    expect(all(".media-row > .bookmark-mark")).toHaveLength(1);
+    expect(all(".media-row > .bookmark-mark")).toHaveLength(0);
+    expect(marked()).toEqual([true, false]);
     expect($(".media-row .bookmark-btn").dataset.on).toBeUndefined();
     await click($(".media-row .bookmark-btn"));
     expect(onBookmark.mock.calls).toEqual([["r1", true, image("/tmp/b.png")]]);
@@ -296,5 +299,39 @@ describe("a reply to several pictures", () => {
     await act(async () => root.render(<ReplyQuotes replies={replies} agents={[]} whoOf={() => ""} />));
     expect(all(".reply-quote")).toHaveLength(1);
     expect($(".reply-quote").textContent).toBe("사진 6장");
+  });
+});
+
+describe("marks on single pictures of a group", () => {
+  const MANY = ["a", "b", "c", "d", "e", "f", "g"].map((n) => `![${n}](/tmp/${n}.png)`).join("\n");
+
+  it("marks the +N cell for a picture folded under it", async () => {
+    shown = keeps("/tmp/g.png");
+    await draw(said(MANY));
+    expect(marked()).toEqual([false, false, false, false, true]);
+    expect(all(".media-row > .bookmark-mark")).toHaveLength(0);
+  });
+
+  it("is one mark on the group once every picture is kept", async () => {
+    shown = keeps("/tmp/a.png", "/tmp/b.png");
+    await draw(said(PICS));
+    expect(all(".media-row > .bookmark-mark")).toHaveLength(1);
+    expect(marked()).toEqual([false, false]);
+  });
+
+  it("moves the mark of the one picture pressed", async () => {
+    await draw(said(PICS));
+    await rightClick(all(".media-row img")[1]);
+    await click(all(".file-menu .ctx button")[1]);
+    shown = keeps("/tmp/b.png");
+    await redraw(said(PICS));
+    expect(all(".md-shot .bookmark-mark.bookmark-in")).toHaveLength(1);
+    expect(marked()).toEqual([false, true]);
+  });
+
+  it("marks a picture that stands alone beside another", async () => {
+    shown = keeps("/tmp/b.png");
+    await draw(said("![a](/tmp/a.png)\n\n![b](/tmp/b.png)"));
+    expect(all(".media-row .md-lone").map((cell) => !!cell.querySelector(".bookmark-mark"))).toEqual([false, true]);
   });
 });

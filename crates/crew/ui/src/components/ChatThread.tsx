@@ -142,7 +142,7 @@ import { Avatar } from "./Avatar";
 import { quoteFrom } from "./ReplyQuote";
 import { RegionBadgeContext, RegionNotes } from "./RegionNotes";
 import { ReplyQuotes } from "./ReplyQuotes";
-import { BookmarkButton, BookmarkMark, BookmarkProvider, useBookmark } from "./Bookmarks";
+import { BookmarkButton, BookmarkMark, BookmarkProvider, ShotMarks, useBookmark } from "./Bookmarks";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
 import { ChoiceCompare } from "./ChoiceCompare";
@@ -5110,10 +5110,15 @@ function MediaRow({
     const on = bookmark.has(written);
     return { on, toggle: () => bookmark.set(!on, false, written) };
   };
+  // One mark for the row when all are kept; else each kept picture wears its
+  // own, and stays so while a press on one of them moves.
+  const whole = kept.length < 2 || !!bookmark?.moving || (!!bookmark?.on && !bookmark.oneMoving);
   return (
     <div className="bubble-row media-row has-actions" ref={row}>
-      <div className="msg-media">{children}</div>
-      {some ? <BookmarkMark id={id} pictures={kept} /> : null}
+      <div className="msg-media">
+        <ShotMarks.Provider value={bookmark ? { id, each: !whole } : null}>{children}</ShotMarks.Provider>
+      </div>
+      {some && whole ? <BookmarkMark id={id} pictures={kept} /> : null}
       <MsgActions
         id={id}
         pictures={kept}

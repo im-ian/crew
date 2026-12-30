@@ -20,6 +20,9 @@ export const BOOKMARK_MOVE_MS = 600;
 
 const BookmarkContext = createContext<Value | null>(null);
 
+const movingClass = (move: Move | undefined, on: boolean) =>
+  !move || move.on !== on ? "" : on ? (move.late ? " bookmark-in is-late" : " bookmark-in") : " bookmark-out";
+
 const pictureKey = (id: string, path: string) => id + "\n" + decodePathPercents(path);
 
 /** One chat's bookmarked messages. Without `onSet` its balloons take none. */
@@ -78,24 +81,25 @@ export function BookmarkProvider({
  * class that moves its icon after the user's own press (styles.css,
  * `.bookmark-in` and `.bookmark-out`). A refused save flips `on` back, and
  * the class only goes with the way that was pressed, so nothing moves again.
- * With `pictures` it is that group's: `on` when all of them are, or when any
- * is for the group's mark (`any`). Null where bookmarks are not taken.
+ * With `pictures` it is that group's: `on` when all of them are. Null where bookmarks are not taken.
  */
-export function useBookmark(id: string, pictures?: string[], any = false) {
+export function useBookmark(id: string, pictures?: string[]) {
   const bookmarks = useContext(BookmarkContext);
   if (!bookmarks) return null;
   const has = (path: string) => bookmarks.pictured.has(pictureKey(id, path));
-  const on = !pictures ? bookmarks.marked.has(id) : any ? pictures.some(has) : pictures.every(has);
+  const on = !pictures ? bookmarks.marked.has(id) : pictures.every(has);
   const key = pictures ? id + "\n" + pictures.join("\n") : id;
   const move = bookmarks.moves.get(key);
-  const moving = !move || move.on !== on ? "" : on ? (move.late ? " bookmark-in is-late" : " bookmark-in") : " bookmark-out";
+  const moving = movingClass(move, on);
   return {
     on,
     moving,
     has,
+    /** One of the group's pictures is moving from a press of its own. */
+    oneMoving: !!pictures?.some((path) => bookmarks.moves.has(id + "\n" + path)),
     /** `only` presses one picture of the group. */
     set: (to: boolean, late = false, only?: string) =>
-      bookmarks.set(key, id, to, late, only ? [only] : pictures?.filter((path) => has(path) !== to)),
+      bookmarks.set(only ? id + "\n" + only : key, id, to, late, only ? [only] : pictures?.filter((path) => has(path) !== to)),
   };
 }
 
@@ -134,10 +138,13 @@ export function BookmarkButton({ id, pictures }: { id: string; pictures?: string
  * `position: relative`. After the user takes it off it stays to fade out.
  */
 export function BookmarkMark({ id, pictures }: { id: string; pictures?: string[] }) {
-  const t = useT();
-  const bookmark = useBookmark(id, pictures, true);
+  const bookmark = useBookmark(id, pictures);
   if (!bookmark || (!bookmark.on && !bookmark.moving)) return null;
-  const { on, moving } = bookmark;
+  return <Mark {...bookmark} />;
+}
+
+function Mark({ on, moving }: { on: boolean; moving: string }) {
+  const t = useT();
   return (
     <span
       className={"bookmark-mark" + moving}
@@ -146,6 +153,32 @@ export function BookmarkMark({ id, pictures }: { id: string; pictures?: string[]
       aria-hidden={on ? undefined : true}
     >
       <Bookmark size={16} />
+    </span>
+  );
+}
+
+/** A picture row's cells: they wear their own marks while `each`. */
+export const ShotMarks = createContext<{ id: string; each: boolean } | null>(null);
+
+/** The mark on one cell of a picture row. `written` is what the cell stands for: a "+N" cell, all it folds. */
+export function ShotMark({ written }: { written: string[] }) {
+  const row = useContext(ShotMarks);
+  const bookmarks = useContext(BookmarkContext);
+  if (!row?.each || !bookmarks) return null;
+  const keys = written.map((path) => pictureKey(row.id, path));
+  const on = keys.some((key) => bookmarks.pictured.has(key));
+  const move = written.map((path) => bookmarks.moves.get(row.id + "\n" + path)).find(Boolean);
+  const moving = movingClass(move, on);
+  return on || moving ? <Mark on={on} moving={moving} /> : null;
+}
+
+/** A picture that stands alone in a row, as a box its mark can sit on. */
+export function ShotCell({ written, children }: { written: string; children: ReactNode }) {
+  if (!useContext(ShotMarks)) return <>{children}</>;
+  return (
+    <span className="md-lone">
+      {children}
+      <ShotMark written={[written]} />
     </span>
   );
 }

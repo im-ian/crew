@@ -42,6 +42,7 @@ import { useLocked } from "../fileLocks";
 import { useUploadGone } from "../uploadGone";
 import { chipLabel } from "../fileChip";
 import { FileChip } from "./FileChip";
+import { ShotCell, ShotMark } from "./Bookmarks";
 import { MarksAgentContext, RegionMark } from "./RegionNotes";
 import { LockMark } from "./LockMark";
 import { MissingNote } from "./MissingNote";
@@ -347,6 +348,7 @@ function nodeToReact(
       <div key={key} className="md-gallery" data-count={String(shots.length)}>
         {shown.map((entry, i) => (
           <AlbumImage
+            written={extra > 0 && i === shown.length - 1 ? entries.slice(i).map((e) => e.written) : [entry.written]}
             key={`${entry.shot.src}-${i}`}
             shot={entry.shot}
             literal={entry.literal}
@@ -413,24 +415,25 @@ function nodeToReact(
     const mine = src ? cursor.n : -1;
     if (src) cursor.n += 1;
     return (
-      <LocalImg
-        key={key}
-        path={local}
-        literal={literal}
-        marks="above"
-        name={alt || (local ? fileName(local) : raw)}
-        alt={alt}
-        aria-label={alt || zoomLabel}
-        title={el.getAttribute("title") || undefined}
-        src={src}
-        role={src ? "button" : undefined}
-        tabIndex={src ? 0 : undefined}
-        openWith={
-          src
-            ? (path, chosen) => onOpen([{ src: chosen, alt, kind: "image", path: path ?? undefined }], 0, mine)
-            : undefined
-        }
-      />
+      <ShotCell key={key} written={raw}>
+        <LocalImg
+          path={local}
+          literal={literal}
+          marks="above"
+          name={alt || (local ? fileName(local) : raw)}
+          alt={alt}
+          aria-label={alt || zoomLabel}
+          title={el.getAttribute("title") || undefined}
+          src={src}
+          role={src ? "button" : undefined}
+          tabIndex={src ? 0 : undefined}
+          openWith={
+            src
+              ? (path, chosen) => onOpen([{ src: chosen, alt, kind: "image", path: path ?? undefined }], 0, mine)
+              : undefined
+          }
+        />
+      </ShotCell>
     );
   }
   if (tag === "A") {
@@ -600,8 +603,8 @@ function MediaCard({
   );
 }
 
-function galleryEntries(el: HTMLElement, baseDir: string | undefined): { shot: Shot; literal: string | null }[] {
-  const entries: { shot: Shot; literal: string | null }[] = [];
+function galleryEntries(el: HTMLElement, baseDir: string | undefined): { shot: Shot; literal: string | null; written: string }[] {
+  const entries: { shot: Shot; literal: string | null; written: string }[] = [];
   for (const child of Array.from(el.children)) {
     if (!(child instanceof HTMLElement) || child.tagName !== "IMG") continue;
     const raw = child.getAttribute("src") || "";
@@ -611,6 +614,7 @@ function galleryEntries(el: HTMLElement, baseDir: string | undefined): { shot: S
     entries.push({
       shot: { src, alt: child.getAttribute("alt") || "", kind: "image", path },
       literal: resolveLocalPath(raw, baseDir, () => true),
+      written: raw,
     });
   }
   return entries;
@@ -621,8 +625,11 @@ function AlbumImage({
   literal,
   label,
   more,
+  written,
   onOpen,
 }: {
+  /** The pictures this cell stands for, as the message writes them. */
+  written: string[];
   shot: Shot;
   literal: string | null;
   label: string;
@@ -648,6 +655,7 @@ function AlbumImage({
           +{more}
         </span>
       ) : null}
+      <ShotMark written={written} />
     </span>
   );
 }
