@@ -179,9 +179,17 @@ export type SubBot = {
   idle_min?: number;
 };
 
+/**
+ * A part of a message that is bookmarked on its own: one picture, by its path
+ * or address as the message writes it, or the card the row holds.
+ */
+export type BookmarkPart = { kind: "image"; path: string } | { kind: "card" };
+
 export type AgentInfo = {
-  /** The ids of the messages the user bookmarked in this chat. */
+  /** The ids of the messages whose words the user bookmarked in this chat. */
   bookmarks?: string[];
+  /** Pictures and cards bookmarked in this chat. */
+  bookmarked_parts?: { id: string; part: BookmarkPart }[];
   id: string;
   name: string;
   status: AgentStatus;

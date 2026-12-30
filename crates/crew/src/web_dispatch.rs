@@ -209,7 +209,8 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let agent: String = arg(&args, "agent")?;
             let id: String = arg(&args, "id")?;
             let on: bool = arg(&args, "on")?;
-            ok(crate::desktop::set_bookmark(agent, id, on)?)
+            let part: Option<crate::protocol::BookmarkPart> = arg(&args, "part")?;
+            ok(crate::desktop::set_bookmark(agent, id, on, part)?)
         }
         "picture_quotes" => {
             let agent: String = arg(&args, "agent")?;

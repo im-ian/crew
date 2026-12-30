@@ -763,8 +763,13 @@ pub(crate) fn bookmarks() -> Result<Vec<crate::protocol::BookmarkItem>, String> 
 
 /// Bookmark a message, or take the bookmark off.
 #[tauri::command(async)]
-pub(crate) fn set_bookmark(agent: String, id: String, on: bool) -> Result<(), String> {
-    match client::rpc(Request::SetBookmark { agent, id, on }) {
+pub(crate) fn set_bookmark(
+    agent: String,
+    id: String,
+    on: bool,
+    part: Option<crate::protocol::BookmarkPart>,
+) -> Result<(), String> {
+    match client::rpc(Request::SetBookmark { agent, id, on, part }) {
         Ok(Event::Ok) => Ok(()),
         Ok(Event::Error { message }) => Err(message),
         Ok(_) => Err("unexpected daemon response".into()),

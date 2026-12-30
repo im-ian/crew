@@ -125,6 +125,7 @@ import type {
   Routine,
   SearchHit,
   SkillUse,
+  BookmarkPart,
 } from "./types";
 import type { Steer } from "./deliveryPref";
 
@@ -619,11 +620,12 @@ export function useCrew() {
   }
 
   /** Shows a bookmark at once; a refusal takes it back and says why. */
-  function setBookmark(agent: string, id: string, on: boolean) {
-    const show = (to: boolean) => setAgents((prev) => prev.map((a) => withMark(a, id, a.id === agent ? to : null)));
-    const press = marks.press(agent, id, on);
+  function setBookmark(agent: string, id: string, on: boolean, part?: BookmarkPart) {
+    const show = (to: boolean) =>
+      setAgents((prev) => prev.map((a) => withMark(a, id, a.id === agent ? to : null, part)));
+    const press = marks.press(agent, id, on, part);
     show(on);
-    api.setBookmark(agent, id, on).then(press.kept, (err) => {
+    api.setBookmark(agent, id, on, part).then(press.kept, (err) => {
       const back = press.refused();
       if (back !== null) show(back);
       showToast(errMsg(err), "error");
