@@ -9286,7 +9286,10 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
-        Request::Bookmarks => vec![Event::Bookmarks { items: bookmark_list() }],
+        Request::Bookmarks => vec![match bookmark_list() {
+            Ok(items) => Event::Bookmarks { items },
+            Err(message) => Event::Error { message },
+        }],
         Request::SetBookmark { agent, id, on } => vec![match set_bookmark(&agent, &id, on) {
             Ok(()) => Event::Ok,
             Err(err) => Event::Error { message: err.to_string() },
@@ -9700,7 +9703,8 @@ fn list_agents() -> Vec<AgentInfo> {
         }
     }
     list.extend(crate::remote::agent_infos());
-    let mut marks = crate::bookmarks::all();
+    // A file that does not read marks no balloon; the list says why.
+    let mut marks = crate::bookmarks::all().unwrap_or_default();
     for a in &mut list {
         a.bookmarks = marks.remove(&a.id).unwrap_or_default().into_iter().map(|m| m.id).collect();
     }
@@ -9798,12 +9802,12 @@ fn set_bookmark(agent: &str, id: &str, on: bool) -> anyhow::Result<()> {
     crate::bookmarks::set(agent, id, on, crate::retention::now_ms()).map_err(anyhow::Error::msg)
 }
 
-/// Every live chat's bookmarks, newest first. A bot put away is not listed.
+/// Every live chat's bookmarks, newest message first. A bot put away is not listed.
 /// A bookmark whose message is gone is dropped from the file too, unless its
 /// chat could not be read.
-fn bookmark_list() -> Vec<BookmarkItem> {
+fn bookmark_list() -> Result<Vec<BookmarkItem>, String> {
     let mut items = Vec::new();
-    for (agent, marks) in crate::bookmarks::all() {
+    for (agent, marks) in crate::bookmarks::all()? {
         if known_chat(&agent).is_err() {
             continue;
         }
@@ -9819,7 +9823,7 @@ fn bookmark_list() -> Vec<BookmarkItem> {
                 gone.insert(mark.id.clone());
                 continue;
             };
-            let (preview, attachment) = crate::rows::bookmark_preview(&row);
+            let (preview, attached) = crate::rows::bookmark_preview(&row);
             items.push(BookmarkItem {
                 agent: agent.clone(),
                 id: mark.id.clone(),
@@ -9827,15 +9831,17 @@ fn bookmark_list() -> Vec<BookmarkItem> {
                 ts: row.ts,
                 at: mark.at,
                 preview,
-                attachment: attachment.map(str::to_string),
+                attachment: attached.as_ref().map(|a| if a.image { "image" } else { "file" }.to_string()),
+                name: attached.as_ref().map(|a| a.name.clone()),
+                path: attached.filter(|a| a.image).map(|a| a.path),
             });
         }
         if !gone.is_empty() {
             let _ = crate::bookmarks::forget(&agent, &gone);
         }
     }
-    items.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
-    items
+    items.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| a.id.cmp(&b.id)));
+    Ok(items)
 }
 
 fn messages_agent(id: &str) -> anyhow::Result<Event> {
@@ -28606,7 +28612,7 @@ mod bookmark_tests {
     }
 
     fn listed() -> Vec<(String, String, String)> {
-        bookmark_list().into_iter().map(|b| (b.agent, b.id, b.preview)).collect()
+        bookmark_list().unwrap().into_iter().map(|b| (b.agent, b.id, b.preview)).collect()
     }
 
     fn marked(bot: &str) -> Vec<String> {
@@ -28627,20 +28633,28 @@ mod bookmark_tests {
         paths::testing::with_home("bookmark-list", || {
             fake_bot("bm-a", "");
             fake_bot("bm-b", "");
+            // Apart, so the newest message is not a tie.
+            let pause = || std::thread::sleep(Duration::from_millis(2));
             let first = say("bm-a", "첫 번째\n\n줄");
+            pause();
             let second = say("bm-b", "![shot](/tmp/shot.png)");
+            pause();
             let third = say("bm-a", "세 번째");
             assert!(set_bookmark("bm-a", "no-such-row", true).is_err());
             assert!(set_bookmark("nobody", &first, true).is_err());
-            for (bot, id) in [("bm-a", &first), ("bm-b", &second), ("bm-a", &third)] {
+            // Put in oldest last: the list goes by the message, not by this.
+            for (bot, id) in [("bm-a", &third), ("bm-b", &second), ("bm-a", &first)] {
                 set_bookmark(bot, id, true).unwrap();
-                std::thread::sleep(Duration::from_millis(2));
+                pause();
             }
             let want = |id: &String, bot: &str, text: &str| (bot.to_string(), id.clone(), text.to_string());
             assert_eq!(listed(), [want(&third, "bm-a", "세 번째"), want(&second, "bm-b", ""), want(&first, "bm-a", "첫 번째 줄")]);
-            assert_eq!(bookmark_list()[1].attachment.as_deref(), Some("image"));
-            assert!(bookmark_list()[0].mine);
-            assert_eq!(marked("bm-a"), [first.clone(), third.clone()]);
+            let shot = bookmark_list().unwrap().remove(1);
+            assert_eq!(shot.attachment.as_deref(), Some("image"));
+            assert_eq!(shot.name.as_deref(), Some("shot"));
+            assert_eq!(shot.path.as_deref(), Some("/tmp/shot.png"));
+            assert!(shot.mine);
+            assert_eq!(marked("bm-a"), [third.clone(), first.clone()]);
 
             // A parked chat is read from its file, and stays parked.
             crate::transcript::end_turn("bm-a");
@@ -28657,7 +28671,7 @@ mod bookmark_tests {
             for bot in ["bm-a", "bm-b"] {
                 remove_agent(bot).unwrap();
             }
-            assert!(crate::bookmarks::all().is_empty(), "a removed bot keeps none");
+            assert!(crate::bookmarks::all().unwrap().is_empty(), "a removed bot keeps none");
         });
     }
 
@@ -28668,8 +28682,19 @@ mod bookmark_tests {
             let id = say("bm-clear", "지울 대화");
             set_bookmark("bm-clear", &id, true).unwrap();
             reset_agent("bm-clear", false).unwrap();
-            assert!(crate::bookmarks::all().is_empty());
+            assert!(crate::bookmarks::all().unwrap().is_empty());
             remove_agent("bm-clear").unwrap();
+        });
+    }
+
+    #[test]
+    fn a_bookmark_file_that_does_not_read_is_an_error_not_an_empty_list() {
+        paths::testing::with_home("bookmark-file-broken", || {
+            std::fs::create_dir_all(paths::home_dir()).unwrap();
+            std::fs::write(paths::home_dir().join("bookmarks.json"), "{not json").unwrap();
+            let (shutdown, _) = tokio::sync::watch::channel(false);
+            let answer = dispatch(Request::Bookmarks, &shutdown);
+            assert!(matches!(answer.as_slice(), [Event::Error { .. }]), "{answer:?}");
         });
     }
 

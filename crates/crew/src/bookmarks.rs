@@ -58,10 +58,11 @@ fn change(edit: impl FnOnce(&mut Marks) -> Result<(), String>) -> Result<(), Str
     write(&marks)
 }
 
-/// Every chat's bookmarks, oldest first. Empty when the file does not read.
-pub fn all() -> Marks {
+/// Every chat's bookmarks, oldest first. `Err` when the file does not read,
+/// which is not the same as having none.
+pub fn all() -> Result<Marks, String> {
     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    read().unwrap_or_default()
+    read()
 }
 
 /// The bookmarked rows of `chat`, or None when that cannot be told.
@@ -111,7 +112,7 @@ mod tests {
     use crate::paths::testing::with_home;
 
     fn ids(chat: &str) -> Vec<String> {
-        all().remove(chat).unwrap_or_default().into_iter().map(|m| m.id).collect()
+        all().unwrap().remove(chat).unwrap_or_default().into_iter().map(|m| m.id).collect()
     }
 
     #[test]
@@ -122,13 +123,13 @@ mod tests {
             set("dev", "a", true, 3).unwrap();
             set("qa", "c", true, 4).unwrap();
             assert_eq!(ids("dev"), ["a", "b"]);
-            assert_eq!(all()["dev"][0].at, 1);
+            assert_eq!(all().unwrap()["dev"][0].at, 1);
             set("dev", "a", false, 5).unwrap();
             forget("dev", &HashSet::from(["b".to_string()])).unwrap();
             assert!(ids("dev").is_empty());
             assert_eq!(ids("qa"), ["c"]);
             clear("qa").unwrap();
-            assert!(all().is_empty());
+            assert!(all().unwrap().is_empty());
         });
     }
 
@@ -148,7 +149,7 @@ mod tests {
     fn a_broken_file_is_not_saved_over() {
         with_home("bookmarks-broken", || {
             fs::write(path(), "{not json").unwrap();
-            assert!(all().is_empty());
+            assert!(all().is_err());
             assert!(kept("dev").is_none());
             assert!(set("dev", "a", true, 1).is_err());
             assert_eq!(fs::read_to_string(path()).unwrap(), "{not json");

@@ -88,10 +88,12 @@ export function swipeBlocked(doc: Document): boolean {
 const SVG = {
   reply:
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>',
+  // Both bookmark drawings are filled or hollow by the stylesheet, as the
+  // pull gets far enough; taking one off shows its cross then.
   add:
     '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>',
   remove:
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/><line x1="15" x2="9" y1="10" y2="10"/></svg>',
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/><path class="x" d="m14.5 7.5-5 5"/><path class="x" d="m9.5 7.5 5 5"/></svg>',
 };
 
 export type Pull = {
@@ -137,8 +139,11 @@ export function startPull({ row, bubble, reply, bookmark }: SwipeRow, inside: bo
   const doc = row.ownerDocument;
   window.clearTimeout(tidying.get(row));
   row.querySelectorAll(":scope > .swipe-reply").forEach((old) => old.remove());
-  bubble.style.transition = "none";
-  bubble.style.transform = "";
+  // The marks on the balloon's corners go where it goes.
+  const riders = [bubble, ...row.querySelectorAll<HTMLElement>(":scope > .bookmark-mark, :scope > .rate-mark")];
+  const slide = (transition: string, transform: string) =>
+    riders.forEach((el) => Object.assign(el.style, { transition, transform }));
+  slide("none", "");
   const limit = inside ? room(row, bubble) : { left: SWIPE_MAX, right: SWIPE_MAX };
   const reach = inside ? null : arrowReach(row);
   const icon = doc.createElement("span");
@@ -155,15 +160,14 @@ export function startPull({ row, bubble, reply, bookmark }: SwipeRow, inside: bo
     done = true;
     watch.disconnect();
     const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    bubble.style.transition = still ? "none" : "transform 0.32s cubic-bezier(0.2, 1.4, 0.4, 1)";
-    bubble.style.transform = "";
+    slide(still ? "none" : "transform 0.32s cubic-bezier(0.2, 1.4, 0.4, 1)", "");
     icon.style.opacity = "0";
     row.classList.remove("is-swiping");
     tidying.set(
       row,
       window.setTimeout(() => {
         icon.remove();
-        bubble.style.transition = "";
+        riders.forEach((el) => (el.style.transition = ""));
       }, 340),
     );
     const press = act === "reply" ? reply : bookmark;
@@ -192,7 +196,7 @@ export function startPull({ row, bubble, reply, bookmark }: SwipeRow, inside: bo
       }
       const free = swipeOffset(dx);
       const off = Math.max(-limit.left, Math.min(limit.right, free));
-      bubble.style.transform = off ? `translateX(${off}px)` : "";
+      slide("none", off ? `translateX(${off}px)` : "");
       // The arrow trails the edge the balloon left behind.
       const x = dx > 0 ? bubble.offsetLeft + off - ARROW_GAP - ARROW_PX : bubble.offsetLeft + bubble.offsetWidth + off + ARROW_GAP;
       icon.style.left = `${reach ? Math.max(reach.min, Math.min(reach.max, x)) : x}px`;

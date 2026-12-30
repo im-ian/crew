@@ -89,6 +89,59 @@ describe("bookmarks on a balloon", () => {
     expect(onSet).toHaveBeenLastCalledWith("m1", true);
   });
 
+  it("adds the message's thumbs, from any of its balloons", () => {
+    const up = vi.fn();
+    const down = vi.fn();
+    const thumbs = document.body.appendChild(document.createElement("div"));
+    thumbs.innerHTML =
+      '<div data-msg-id="m1"><div class="bubble-row"><div class="bubble">first</div><div class="msg-actions"><button class="copy-btn reply-btn">r</button></div></div>' +
+      '<div class="bubble-row"><div class="bubble">last</div><div class="msg-actions"><button class="rate-btn" aria-label="좋아요" aria-pressed="true">u</button><button class="rate-btn" aria-label="아쉬워요" aria-pressed="false">d</button></div></div></div>';
+    const [u, d] = thumbs.querySelectorAll(".rate-btn");
+    u.addEventListener("click", up);
+    d.addEventListener("click", down);
+    show();
+    rightClick(thumbs.querySelector(".bubble")!);
+    expect(labels()).toEqual(["답장", "좋아요", "아쉬워요"]);
+    expect(rows()[1].getAttribute("aria-pressed")).toBe("true");
+    expect(rows()[2].getAttribute("aria-pressed")).toBe("false");
+    act(() => rows()[2].click());
+    expect(down).toHaveBeenCalledOnce();
+    expect(up).not.toHaveBeenCalled();
+  });
+
+  it("hands the focus back when the menu key's menu is closed at once", async () => {
+    show();
+    const from = $(".reply-btn");
+    from.focus();
+    act(() => void from.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })));
+    await act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+    expect(document.activeElement).toBe(rows()[0]);
+    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(document.activeElement).toBe(from);
+  });
+
+  it("opens from the menu key on a balloon's button, and arrows walk it", () => {
+    show();
+    const from = $(".reply-btn");
+    from.focus();
+    const key = (name: string, shiftKey = false) => {
+      const e = new KeyboardEvent("keydown", { key: name, shiftKey, bubbles: true, cancelable: true });
+      act(() => void document.activeElement!.dispatchEvent(e));
+      return e.defaultPrevented;
+    };
+    expect(key("F10", true)).toBe(true);
+    expect(labels()).toHaveLength(3);
+    key("ArrowDown");
+    expect(document.activeElement).toBe(rows()[0]);
+    key("ArrowUp");
+    expect(document.activeElement).toBe(rows()[2]);
+    key("Home");
+    expect(document.activeElement).toBe(rows()[0]);
+    key("Escape");
+    expect(rows()).toHaveLength(0);
+    expect(document.activeElement).toBe(from);
+  });
+
   it("closes on Escape", () => {
     show(["m1"]);
     rightClick($(".bubble"));

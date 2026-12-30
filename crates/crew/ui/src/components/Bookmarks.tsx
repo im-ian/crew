@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
-import { Bookmark, BookmarkMinus } from "../icons";
+import { Bookmark, BookmarkX } from "../icons";
 import { useT } from "../LocaleContext";
 
 type Value = { marked: ReadonlySet<string>; set: (id: string, on: boolean) => void };
@@ -52,7 +52,7 @@ export function BookmarkButton({ id }: { id: string }) {
         bookmarks.set(id, !on);
       }}
     >
-      {on ? <BookmarkMinus size={13} /> : <Bookmark size={13} />}
+      {on ? <BookmarkX size={13} /> : <Bookmark size={13} />}
     </button>
   );
 }
@@ -63,7 +63,7 @@ export function BookmarkMark({ id }: { id: string }) {
   if (!useContext(BookmarkContext)?.marked.has(id)) return null;
   return (
     <span className="bookmark-mark" role="img" aria-label={t("bookmark.title")}>
-      <Bookmark size={11} />
+      <Bookmark size={16} />
     </span>
   );
 }

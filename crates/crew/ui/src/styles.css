@@ -3839,20 +3839,15 @@ button.sys-note:focus-visible {
 .msg-actions .bookmark-btn {
   display: none;
 }
-/* A bookmarked message: a small mark on its balloon's inner top corner. */
+/* A bookmarked message: a small filled bookmark over its balloon's top edge,
+   toward the middle of the chat. */
 .bookmark-mark {
   position: absolute;
-  top: -6px;
-  right: -6px;
+  top: -8px;
+  right: 12px;
   z-index: 2;
-  width: 17px;
-  height: 17px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  border: 1px solid var(--line);
-  background: var(--chip);
-  color: var(--working);
+  display: flex;
+  color: var(--ink);
   pointer-events: none;
 }
 .bookmark-mark svg {
@@ -3860,10 +3855,7 @@ button.sys-note:focus-visible {
 }
 .row.me .bookmark-mark {
   right: auto;
-  left: -6px;
-}
-.bubble-row.is-swiping > .bookmark-mark {
-  opacity: 0;
+  left: 12px;
 }
 /* While a balloon is swiped to answer it: the chip sits where the arrow comes
    out. `.thread` in the selector outweighs the hover rule above. */
@@ -10639,7 +10631,8 @@ textarea.textin.skill-body {
   cursor: pointer;
   border-radius: var(--radius-sm);
 }
-.ctx button:hover { background: var(--chip); }
+.ctx button:hover,
+.ctx button:focus-visible { background: var(--chip); }
 .ctx button:disabled { color: var(--faint); background: transparent; cursor: default; }
 .ctx button[hidden] { display: none; }
 .ctx-remove { color: var(--blocked); }
@@ -10683,6 +10676,7 @@ textarea.textin.skill-body {
   color: var(--faint);
   font-size: var(--text-sm);
 }
+.ctx-check { display: grid; color: var(--ink); }
 .ctx-caret {
   color: var(--faint);
   font-size: var(--text-2xl);
@@ -12979,6 +12973,21 @@ html.is-web.is-standalone[data-theme="light"]::after {
   background: var(--working);
   color: #fff;
 }
+/* Bookmarking: ink, filled. Taking one off: a hollow ring with a cross. */
+.swipe-reply .x { display: none; }
+.swipe-reply[data-act="remove"] svg { fill: currentColor; }
+.swipe-reply[data-act="add"].is-armed {
+  background: var(--ink);
+  color: var(--bg);
+}
+.swipe-reply[data-act="add"].is-armed svg { fill: currentColor; }
+.swipe-reply[data-act="remove"].is-armed {
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+  color: var(--ink);
+}
+.swipe-reply[data-act="remove"].is-armed svg { fill: none; }
+.swipe-reply[data-act="remove"].is-armed .x { display: inline; }
 .bubble-row > .bubble {
   position: relative;
   z-index: 1;

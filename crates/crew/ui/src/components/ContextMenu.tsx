@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Check } from "../icons";
 import { fitAxis, liftBy, MENU_MARGIN } from "../menuFit";
 
 export type MenuEntry =
@@ -6,6 +7,8 @@ export type MenuEntry =
       type: "action";
       label: string;
       hint?: string;
+      /** A row that is on or off: a check at its end when on. */
+      checked?: boolean;
       /** Shown on hover, as why a row is greyed out. */
       title?: string;
       danger?: boolean;
@@ -80,6 +83,7 @@ export function ContextMenu({ open, x, y, items }: Props) {
       p.left === left && p.top === top && p.subsLeft === subsLeft ? p : { left, top, subsLeft },
     );
   }, [open, x, y, items]);
+  useMenuArrows(open, ref);
   return (
     <div
       ref={ref}
@@ -90,6 +94,50 @@ export function ContextMenu({ open, x, y, items }: Props) {
       {open ? <MenuList items={items} /> : null}
     </div>
   );
+}
+
+const ROWS = ":scope > button:not(:disabled):not([hidden]), :scope > .ctx-sub > button";
+
+/**
+ * Up, Down, Home and End walk an open menu's rows; Enter presses the focused
+ * one. Closing it hands the focus back to where it was.
+ */
+function useMenuArrows(open: boolean, ref: React.RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    if (!open) return;
+    const before = document.activeElement;
+    // Whether focus came into the menu, by the arrows or by whoever opened it.
+    let entered = false;
+    const inside = (e: FocusEvent) => {
+      if (ref.current?.contains(e.target as Node)) entered = true;
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.isComposing) return;
+      const rows = [...(ref.current?.querySelectorAll<HTMLElement>(ROWS) ?? [])];
+      if (!rows.length) return;
+      const at = rows.indexOf(document.activeElement as HTMLElement);
+      const to =
+        e.key === "ArrowDown" ? (at + 1) % rows.length
+        : e.key === "ArrowUp" ? (at <= 0 ? rows.length - 1 : at - 1)
+        : e.key === "Home" ? 0
+        : e.key === "End" ? rows.length - 1
+        : null;
+      if (to === null) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      rows[to].focus();
+    };
+    window.addEventListener("keydown", key, true);
+    document.addEventListener("focusin", inside);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      document.removeEventListener("focusin", inside);
+      const now = document.activeElement;
+      if (entered && (!now || now === document.body) && before instanceof HTMLElement) {
+        before.focus({ preventScroll: true });
+      }
+    };
+  }, [open, ref]);
 }
 
 /** `.ctx.nested`'s min-width, the room a submenu wants beside its menu. */
@@ -138,11 +186,13 @@ function MenuList({ items }: { items: MenuEntry[] }) {
             className={item.danger ? "ctx-remove" : undefined}
             disabled={item.disabled}
             title={item.title}
+            aria-pressed={item.checked}
             onClick={item.onClick}
           >
             {item.icon ? <span className="ctx-ico">{item.icon}</span> : null}
             {item.label}
             {item.hint ? <span className="ctx-hint">{item.hint}</span> : null}
+            {item.checked ? <span className="ctx-hint ctx-check"><Check size={14} /></span> : null}
           </button>
         );
       })}

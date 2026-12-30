@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Bookmark, BookmarkMinus, Copy, Reply } from "../icons";
+import { Bookmark, BookmarkX, Copy, Reply, ThumbsDown, ThumbsUp } from "../icons";
 import { useT } from "../LocaleContext";
 import { replyRow, type SwipeRow } from "../swipeReply";
 import { ContextMenu, useMenuDismiss, type MenuEntry } from "./ContextMenu";
@@ -10,8 +10,9 @@ const OWN_MENU =
   "a, button, img, video, audio, input, textarea, [contenteditable='true'], [data-file-label], .md-gallery, .choice-card";
 
 /**
- * A right click on a balloon: reply, copy, bookmark. Each row presses the
- * balloon's own button. A file's menu (FileMenu) stops the event before this.
+ * A right click on a balloon, or the menu key on one of its buttons: reply,
+ * copy, bookmark, and on a bot's finished reply its two thumbs. Each row
+ * presses the message's own button. A file's menu (FileMenu) stops the event before this.
  * With words selected the system's menu stays, and a finger's long press is
  * the system's text selection.
  */
@@ -28,8 +29,25 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
     const onDown = (e: PointerEvent) => {
       press = { selected: !!document.getSelection()?.toString(), touch: e.pointerType === "touch" };
     };
-    const onKey = () => {
+    const open = (hit: SwipeRow, x: number, y: number) => {
+      document.getSelection()?.removeAllRanges();
+      opened.current?.();
+      setMenu({ x, y, hit });
+    };
+    const corner = (hit: SwipeRow) => hit.bubble.getBoundingClientRect();
+    // The menu key and Shift+F10, on a balloon's focused button. Not every
+    // system sends `contextmenu` for them, and preventing this stops it.
+    const onKey = (e: KeyboardEvent) => {
       press = null;
+      if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+      const at = document.activeElement;
+      const hit = at?.closest(".msg-actions") ? replyRow(at) : null;
+      if (!hit) return;
+      e.preventDefault();
+      const box = corner(hit);
+      open(hit, box.left, box.top);
+      // The keys opened it, so they are in it.
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(".bubble-menu .ctx button")?.focus());
     };
     const onMenu = (e: MouseEvent) => {
       const selected = press?.selected ?? !!document.getSelection()?.toString();
@@ -41,12 +59,10 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
         return setMenu(null);
       }
       e.preventDefault();
-      document.getSelection()?.removeAllRanges();
-      opened.current?.();
-      // The keyboard's menu key has no pointer: the balloon's corner.
-      const box = hit.bubble.getBoundingClientRect();
+      // No pointer position: the balloon's corner.
       const pointed = e.clientX || e.clientY;
-      setMenu({ x: pointed ? e.clientX : box.left, y: pointed ? e.clientY : box.top, hit });
+      const box = corner(hit);
+      open(hit, pointed ? e.clientX : box.left, pointed ? e.clientY : box.top);
     };
     document.addEventListener("pointerdown", onDown, true);
     document.addEventListener("keydown", onKey, true);
@@ -66,8 +82,9 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
     const button = (which: string) => row.querySelector<HTMLElement>(`:scope > .msg-actions ${which}`);
     const copy = button(".copy-btn:not(.reply-btn):not(.bookmark-btn)");
     const bookmark = button(".bookmark-btn");
-    const action = (label: string, icon: React.ReactNode, on: HTMLElement): MenuEntry => ({
+    const action = (label: string, icon: React.ReactNode, on: HTMLElement, checked?: boolean): MenuEntry => ({
       type: "action",
+      checked,
       label,
       icon,
       onClick: () => {
@@ -82,8 +99,23 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
       items.push(
         action(
           t(on ? "bookmark.remove" : "bookmark.add"),
-          on ? <BookmarkMinus size={14} /> : <Bookmark size={14} />,
+          on ? <BookmarkX size={14} /> : <Bookmark size={14} />,
           bookmark,
+        ),
+      );
+    }
+    // The thumbs sit on one balloon of a reply; any of its balloons offers them.
+    const thumbs = row.closest("[data-msg-id]")?.querySelectorAll<HTMLElement>(".msg-actions .rate-btn");
+    if (thumbs?.length === 2) {
+      items.push({ type: "sep" });
+      thumbs.forEach((thumb, i) =>
+        items.push(
+          action(
+            thumb.getAttribute("aria-label") ?? "",
+            i ? <ThumbsDown size={14} /> : <ThumbsUp size={14} />,
+            thumb,
+            thumb.getAttribute("aria-pressed") === "true",
+          ),
         ),
       );
     }

@@ -70,47 +70,61 @@ pub fn display_text(msg: &ChatMessage) -> String {
 /// Longest preview of a bookmarked message, in characters.
 const PREVIEW_MAX: usize = 120;
 
-/// A bookmarked message's line in the list: the start of its words, or when
-/// it holds only attachments, what they are.
-pub fn bookmark_preview(msg: &ChatMessage) -> (String, Option<&'static str>) {
+/// An attachment named on a bookmarked message's line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    pub image: bool,
+    pub name: String,
+    pub path: String,
+}
+
+/// A bookmarked message's line in the list: the start of its words, and its
+/// first picture, or else its first file.
+pub fn bookmark_preview(msg: &ChatMessage) -> (String, Option<Attached>) {
     let mut words = Vec::new();
-    let mut attachment = None;
+    let mut attached: Option<Attached> = None;
     for line in display_text(msg).lines().map(str::trim) {
         match attachment_line(line) {
-            Some(kind) => attachment = attachment.or(Some(kind)),
+            Some(found) => {
+                if attached.as_ref().is_none_or(|a| found.image && !a.image) {
+                    attached = Some(found);
+                }
+            }
             None => words.extend(line.split_whitespace().map(str::to_string)),
         }
     }
     let text = words.join(" ");
-    if text.is_empty() {
-        return (text, attachment);
-    }
     let mut preview: String = text.chars().take(PREVIEW_MAX).collect();
     if preview.len() < text.len() {
         preview.push('…');
     }
-    (preview, None)
+    (preview, attached)
 }
 
 /// A whole line that is one picture, clip or file, as the composer and a
 /// bot's reply write them.
-fn attachment_line(line: &str) -> Option<&'static str> {
+fn attachment_line(line: &str) -> Option<Attached> {
     if !line.ends_with(')') || line.matches("](").count() != 1 {
         return None;
     }
-    if line.starts_with("![") {
-        return Some("image");
+    let image = line.starts_with("![");
+    let (label, target) = line.strip_prefix(if image { "![" } else { "[" })?.split_once("](")?;
+    let target = target.strip_suffix(')')?;
+    let media = target.ends_with("\"video\"") || target.ends_with("\"audio\"");
+    let target = match target.split_once(" \"") {
+        Some((path, _)) => path,
+        None => target,
+    };
+    let path = target.strip_prefix('<').and_then(|t| t.strip_suffix('>')).unwrap_or(target);
+    let drive = path.as_bytes().get(1) == Some(&b':') && path.as_bytes()[0].is_ascii_alphabetic();
+    if !image && !media && !path.starts_with('/') && !drive {
+        return None;
     }
-    let target = line.strip_prefix('[')?.split_once("](")?.1;
-    if target.ends_with("\"video\")") {
-        Some("video")
-    } else if target.ends_with("\"audio\")") {
-        Some("audio")
-    } else if target.starts_with('/') || target.starts_with("</") {
-        Some("file")
-    } else {
-        None
-    }
+    let name = match label.trim() {
+        "" => path.rsplit(['/', '\\']).next().unwrap_or(path),
+        label => label,
+    };
+    Some(Attached { image, name: name.to_string(), path: path.to_string() })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -845,7 +859,7 @@ mod tests {
 mod bookmark_preview_tests {
     use super::*;
 
-    fn preview(text: &str) -> (String, Option<&'static str>) {
+    fn preview(text: &str) -> (String, Option<Attached>) {
         let row: ChatMessage = serde_json::from_value(serde_json::json!({
             "id": "1", "role": "user", "from": "user", "text": text, "ts": 1,
         }))
@@ -853,13 +867,21 @@ mod bookmark_preview_tests {
         bookmark_preview(&row)
     }
 
+    fn attached(text: &str) -> (bool, String, String) {
+        let a = preview(text).1.unwrap();
+        (a.image, a.name, a.path)
+    }
+
     #[test]
-    fn words_come_first_and_attachments_alone_are_named() {
-        assert_eq!(preview("![a](/tmp/a.png)\n\n이 화면\n고쳐줘"), ("이 화면 고쳐줘".into(), None));
-        assert_eq!(preview("![a](/tmp/a.png)\n![b](/tmp/b.png)").1, Some("image"));
-        assert_eq!(preview("[clip](/tmp/a.mp4 \"video\")").1, Some("video"));
-        assert_eq!(preview("[log.txt](</tmp/my log.txt>)").1, Some("file"));
-        assert_eq!(preview("[문서](https://example.com)").0, "[문서](https://example.com)");
+    fn words_and_the_first_picture_or_file() {
+        let (text, a) = preview("[log.txt](/tmp/log.txt)\n![a](/tmp/a.png)\n\n이 화면\n고쳐줘");
+        assert_eq!(text, "이 화면 고쳐줘");
+        assert_eq!(a.unwrap().path, "/tmp/a.png");
+        assert_eq!(attached("![](/tmp/b.png)"), (true, "b.png".into(), "/tmp/b.png".into()));
+        assert_eq!(attached("[clip](/tmp/a.mp4 \"video\")"), (false, "clip".into(), "/tmp/a.mp4".into()));
+        assert_eq!(attached("[log.txt](</tmp/my log.txt>)").2, "/tmp/my log.txt");
+        assert_eq!(attached("[log.txt](<C:\\tmp\\log.txt>)").2, "C:\\tmp\\log.txt");
+        assert_eq!(preview("[문서](https://example.com)"), ("[문서](https://example.com)".into(), None));
         assert_eq!(preview(&"가".repeat(200)).0.chars().count(), PREVIEW_MAX + 1);
     }
 }

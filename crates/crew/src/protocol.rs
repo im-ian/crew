@@ -296,7 +296,7 @@ pub enum Request {
     PictureQuotes {
         agent: String,
     },
-    /// Every live chat's bookmarked messages, newest bookmark first.
+    /// Every live chat's bookmarked messages, newest message first.
     Bookmarks,
     /// Bookmark message `id` of `agent`'s chat, or take the bookmark off. Only
     /// the user does this.
@@ -2188,9 +2188,16 @@ pub struct BookmarkItem {
     pub at: u64,
     /// The start of its words; empty when it holds only attachments.
     pub preview: String,
-    /// `image`, `video`, `audio` or `file`: what a message with no words holds.
+    /// `image` or `file`, when it holds an attachment. A picture is named
+    /// before a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<String>,
+    /// That attachment's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Where a picture is, to show it small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

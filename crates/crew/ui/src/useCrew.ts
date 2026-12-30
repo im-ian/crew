@@ -12,6 +12,7 @@ import {
 } from "react";
 import { watchHoldsSend } from "./watchView";
 import { api, errMsg, newestOnly, oneAtATime, type NewLeadInput } from "./api";
+import { holdMarks, withMark } from "./bookmarkHold";
 import { missStreak } from "./connGrace";
 import { daemonReplaced, listHealth, mayReload } from "./listHealth";
 import {
@@ -259,6 +260,7 @@ export function useCrew() {
   const quickBusy = useRef(false);
   agentsRef.current = agents;
   const listAgents = useRef(newestOnly(api.listAgents)).current;
+  const marks = useRef(holdMarks()).current;
   const getPage = useRef(newestOnly(api.getMessagesPage)).current;
   // Per chat: where its loaded rows start in the transcript, and the rows
   // last shown, newest chat last.
@@ -616,24 +618,19 @@ export function useCrew() {
     setComposerFocus((n) => n + 1);
   }
 
-  /** `focus: false` leaves the keys where they are, as a click on a split half does. */
   /** Shows a bookmark at once; a refusal takes it back and says why. */
   function setBookmark(agent: string, id: string, on: boolean) {
-    const show = (to: boolean) =>
-      setAgents((prev) =>
-        prev.map((a) => {
-          if (a.id !== agent) return a;
-          const rest = (a.bookmarks ?? []).filter((x) => x !== id);
-          return { ...a, bookmarks: to ? [...rest, id] : rest };
-        }),
-      );
+    const show = (to: boolean) => setAgents((prev) => prev.map((a) => withMark(a, id, a.id === agent ? to : null)));
+    const press = marks.press(agent, id, on);
     show(on);
-    api.setBookmark(agent, id, on).catch((err) => {
-      show(!on);
+    api.setBookmark(agent, id, on).then(press.kept, (err) => {
+      const back = press.refused();
+      if (back !== null) show(back);
       showToast(errMsg(err), "error");
     });
   }
 
+  /** `focus: false` leaves the keys where they are, as a click on a split half does. */
   function selectAgent(id: string, highlight: string | null = null, focus = true) {
     // The chat may already be open, so the selection effect would not run.
     setPinnedGroup(null);
@@ -1290,8 +1287,11 @@ export function useCrew() {
   }
 
   const refreshList = useCallback(async () => {
-    const list = await listAgents();
-    if (!list) return;
+    const asked = marks.ask();
+    const got = await listAgents();
+    if (!got) return;
+    // A list asked for before a bookmark press was saved still has the old mark.
+    const list = marks.apply(got, asked);
     setListed(true);
     // Before the list state, so a face sees its status and signal together.
     publishBotSignals(list);
