@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../LocaleContext";
+import type { AgentInfo } from "../types";
 import { BookmarkButton, BookmarkMark, BookmarkProvider } from "./Bookmarks";
 import { BubbleMenu } from "./BubbleMenu";
 
@@ -15,7 +16,7 @@ let reply: ReturnType<typeof vi.fn<() => void>>;
 
 function Balloon({ marked }: { marked: string[] }) {
   return (
-    <BookmarkProvider ids={marked} onSet={onSet}>
+    <BookmarkProvider agent={{ id: "dev", bookmarks: marked } as AgentInfo} onSet={onSet}>
       <div className="bubble-row">
         <div className="bubble">
           words <a href="#x">link</a>
@@ -70,11 +71,11 @@ describe("bookmarks on a balloon", () => {
     show();
     expect(document.querySelector(".bookmark-mark")).toBeNull();
     act(() => $(".bookmark-btn").click());
-    expect(onSet).toHaveBeenLastCalledWith("m1", true);
+    expect(onSet).toHaveBeenLastCalledWith("m1", true, undefined);
     show(["m1"]);
     expect(document.querySelector(".bookmark-mark")).not.toBeNull();
     act(() => $(".bookmark-btn").click());
-    expect(onSet).toHaveBeenLastCalledWith("m1", false);
+    expect(onSet).toHaveBeenLastCalledWith("m1", false, undefined);
   });
 
   it("opens reply, copy and bookmark on a right click", () => {
@@ -86,7 +87,7 @@ describe("bookmarks on a balloon", () => {
     expect(rows()).toHaveLength(0);
     rightClick($(".bubble"));
     act(() => rows()[2].click());
-    expect(onSet).toHaveBeenLastCalledWith("m1", true);
+    expect(onSet).toHaveBeenLastCalledWith("m1", true, undefined);
   });
 
   it("adds the message's thumbs, from any of its balloons", () => {

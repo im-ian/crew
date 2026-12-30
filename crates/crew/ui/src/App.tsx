@@ -1026,8 +1026,8 @@ export function App() {
             showTools={showTools}
             lookAtCaret={false}
             split
-            onBookmark={(msg, on) => {
-              if (id) crew.setBookmark(id, msg, on);
+            onBookmark={(msg, on, part) => {
+              if (id) crew.setBookmark(id, msg, on, part);
             }}
           />
         </section>
@@ -1081,6 +1081,7 @@ export function App() {
           onSnooze={(agentId, messageId, until, when) => crew.snoozeChoice(agentId, messageId, until, when)}
           onHandOff={(agentId, messageId, to, note) => crew.handOffChoice(agentId, messageId, to, note)}
           highlightId={crew.highlightId}
+          highlightPart={crew.highlightPart}
           onHighlightDone={crew.clearHighlight}
           openedRead={crew.openedRead}
           ready={!!liveRows || !!rows || crew.messagesFor === crew.selected}
@@ -1091,7 +1092,7 @@ export function App() {
           onReply={(target) => composerRef.current?.replyTo(target)}
           onBookmark={
             crew.selectedKind === "agent" && crew.selected
-              ? (msg, on) => crew.setBookmark(crew.selected!, msg, on)
+              ? (msg, on, part) => crew.setBookmark(crew.selected!, msg, on, part)
               : undefined
           }
           onJump={crew.highlightMessage}

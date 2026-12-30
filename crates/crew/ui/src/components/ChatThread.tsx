@@ -24,10 +24,10 @@ import { useBotLabel, useLabelGroups } from "../BotLabelContext";
 import type { MessageKey, TFn } from "../i18n";
 import type { ReplyTarget } from "../reply";
 import { groupPictureReplies, pictureTarget, replyBody, splitReplies } from "../reply";
-import { pictureRows } from "../pictureRows";
+import { pictureRows, pictureWords } from "../pictureRows";
 import { regionCopy, sentRegions } from "../regionNotes";
 import { markSkills, plainSkills } from "../skillLine";
-import type {
+import type { BookmarkPart,
   AgentInfo,
   ChatMessage,
   ChoiceCard as ChoiceCardData,
@@ -134,14 +134,14 @@ import {
   type JumpFrame,
   type JumpMode,
 } from "../questionJump";
-import { AlarmClock, ArrowUp, Check, ChevronDown, Ellipsis, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, Bot, FileText, Forward, Plus, Reply, Search, X } from "../icons";
+import { AlarmClock, ArrowUp, Bookmark, BookmarkX, Check, ChevronDown, Ellipsis, Clock, ChevronLeft, ChevronRight, ChevronUp, CircleHelp, CircleX, Bot, FileText, Forward, Plus, Reply, Search, X } from "../icons";
 import { parseFileRef, sameFile, useFileOpen, workDir } from "../fileRef";
 import { splitFilePath } from "./FileView";
 import { Avatar } from "./Avatar";
 import { quoteFrom } from "./ReplyQuote";
 import { RegionBadgeContext, RegionNotes } from "./RegionNotes";
 import { ReplyQuotes } from "./ReplyQuotes";
-import { BookmarkButton, BookmarkMark, BookmarkProvider } from "./Bookmarks";
+import { BookmarkButton, BookmarkMark, BookmarkProvider, CardRow, PictureMark, useCardBookmark } from "./Bookmarks";
 import { CopyButton } from "./CopyButton";
 import { MdBody } from "./MdBody";
 import { ChoiceCompare } from "./ChoiceCompare";
@@ -230,6 +230,15 @@ function MsgSlot({
   );
 }
 
+/** The card or the picture group `part` points at inside a message's row. */
+function partElement(row: Element, part: BookmarkPart | null): Element | null {
+  if (!part) return null;
+  if (part.kind === "card") return row.querySelector(".card-row");
+  return (
+    [...row.querySelectorAll(".media-row")].find((group) => pictureWords.get(group)?.includes(part.path)) ?? null
+  );
+}
+
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
 /**
@@ -310,6 +319,8 @@ type Props = {
   onSnooze?: (agentId: string, messageId: string, until: number | null, when: string) => void | Promise<void>;
   onHandOff?: (agentId: string, messageId: string, to: string, note: string) => void | Promise<void>;
   highlightId?: string | null;
+  /** The picture or card of `highlightId` the jump is to; absent for its words. */
+  highlightPart?: BookmarkPart | null;
   onHighlightDone?: () => void;
   /** Where the reader had got to when this chat opened, and whether its lines are in. */
   openedRead?: { key: string; ts: number } | null;
@@ -334,8 +345,8 @@ type Props = {
   outsideAskId?: string | null;
   /** The chat is split in two. Turning it on or off rebuilds the box around the thread. */
   split?: boolean;
-  /** Bookmarks a message of this chat, or takes the bookmark off. */
-  onBookmark?: (id: string, on: boolean) => void;
+  /** Bookmarks a message of this chat or a part of it, or takes the bookmark off. */
+  onBookmark?: (id: string, on: boolean, part?: BookmarkPart) => void;
 };
 
 function ChatThreadView({
@@ -360,6 +371,7 @@ function ChatThreadView({
   onSnooze,
   onHandOff,
   highlightId = null,
+  highlightPart = null,
   onHighlightDone,
   openedRead = null,
   ready = true,
@@ -875,7 +887,7 @@ function ChatThreadView({
     ) as HTMLElement | null | undefined;
     if (!el) return;
     jumped.current = { id: highlightId, messages };
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    (partElement(el, highlightPart) ?? el).scrollIntoView({ block: "center", behavior: "smooth" });
     if (drawnId !== highlightId) setDrawnId(highlightId);
   });
 
@@ -899,6 +911,15 @@ function ChatThreadView({
   // stopped flashing and the scroll kept snapping back.
   const doneRef = useRef(onHighlightDone);
   doneRef.current = onHighlightDone;
+  // The part's own flash. Set on the element: no line redraws for it.
+  useEffect(() => {
+    if (!highlightPart || drawnId !== highlightId || !highlightId) return;
+    const row = ref.current?.querySelector(`[data-msg-id="${CSS.escape(highlightId)}"]`);
+    const el = row && partElement(row, highlightPart);
+    el?.classList.add("flash");
+    return () => el?.classList.remove("flash");
+  }, [highlightId, highlightPart, drawnId]);
+
   // Timed from when the row is drawn, not from the ask: an older page can take
   // longer than the flash. A row that is loaded but never drawn here (it sits
   // in a side chat) ends the same way.
@@ -961,7 +982,8 @@ function ChatThreadView({
         m.role === "assistant" &&
         m.id === lastVisible?.id &&
         !typingFrom.has(m.from);
-      const flash = highlightId === m.id;
+      // A jump to a picture or a card flashes that alone.
+      const flash = highlightId === m.id && !highlightPart;
       const revise = queueActions(m);
       node = m.secret_event ? (
         <SecretEventLine event={m.secret_event} />
@@ -1197,7 +1219,7 @@ function ChatThreadView({
   return (
     <PictureAlbumProvider album={album}>
     <AnswerEnterContext.Provider value={enterSends}>
-    <BookmarkProvider ids={currentAgent?.bookmarks} onSet={onBookmark}>
+    <BookmarkProvider agent={currentAgent} onSet={onBookmark}>
     <div className="thread-wrap">
       <div
         className="thread"
@@ -2193,6 +2215,7 @@ function IncomingView({
           run.media ? (
             <MediaRow
               key={m.id + "-media-" + run.at}
+              id={m.id}
               ts={m.ts}
               parts={run.parts}
               defs={defs}
@@ -2321,36 +2344,40 @@ function IncomingView({
           ),
         )}
         {queued ? <QueueWait /> : null}
-        {m.choice && !routed ? (
-          <ChoiceCard
-            key={m.choice.id}
-            card={m.choice}
-            agents={agents}
-            asker={agent?.id ?? null}
-            onAnswer={onAnswerChoice}
-            onUndo={onUndoAnswer}
-            onSendNow={onSendHeldNow}
-            onSnooze={onSnooze}
-            onHandOff={onHandOff}
-            answerWaiting={answerWaiting}
-            onOpenAgent={onSelectAgent}
-            foldable
+        {(m.choice && !routed) || m.secret || m.approval ? (
+          <CardRow id={m.id}>
+          {m.choice && !routed ? (
+            <ChoiceCard
+              key={m.choice.id}
+              card={m.choice}
+              agents={agents}
+              asker={agent?.id ?? null}
+              onAnswer={onAnswerChoice}
+              onUndo={onUndoAnswer}
+              onSendNow={onSendHeldNow}
+              onSnooze={onSnooze}
+              onHandOff={onHandOff}
+              answerWaiting={answerWaiting}
+              onOpenAgent={onSelectAgent}
+              foldable
+            />
+          ) : null}
+          {m.secret ? (
+            <SecretCard
+              key={m.secret.id}
+              card={m.secret}
+              agentId={m.from}
+              messageId={m.id}
+              asker={agent?.name ?? m.from}
+            />
+          ) : null}
+          <ApprovalCard
+            state={m.approval}
+            detail={pendingAsk ? body.trim() : ""}
+            onApprove={onApprove}
           />
+          </CardRow>
         ) : null}
-        {m.secret ? (
-          <SecretCard
-            key={m.secret.id}
-            card={m.secret}
-            agentId={m.from}
-            messageId={m.id}
-            asker={agent?.name ?? m.from}
-          />
-        ) : null}
-        <ApprovalCard
-          state={m.approval}
-          detail={pendingAsk ? body.trim() : ""}
-          onApprove={onApprove}
-        />
       </div>
     </div>
   );
@@ -3860,6 +3887,7 @@ function QuestionCard({
   ) : null;
   // ⋯: the two things beside answering, in one menu.
   const [moreOpen, setMoreOpen] = useState(false);
+  const bookmark = useCardBookmark();
   const moreButton = (
     <button
       type="button"
@@ -3928,6 +3956,20 @@ function QuestionCard({
     moreOpen && open && onAnswer && !handed ? (
       <PickerLayer anchor={snoozeAnchor} title={t("thread.choiceMore")} onClose={() => setMoreOpen(false)}>
         <div className="snooze-rows" role="menu">
+          {bookmark ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="snooze-row"
+              onClick={() => {
+                setMoreOpen(false);
+                bookmark.toggle();
+              }}
+            >
+              {bookmark.on ? <BookmarkX size={15} /> : <Bookmark size={15} />}
+              <span>{t(bookmark.on ? "bookmark.remove" : "bookmark.add")}</span>
+            </button>
+          ) : null}
           {canHand ? (
             <button
               type="button"
@@ -4159,7 +4201,7 @@ function QuestionCard({
                   <AlarmClock size={14} />
                 </span>
               ) : null}
-              {open && onAnswer && !editing && !handed && (canHand || canSnooze) ? moreButton : null}
+              {open && onAnswer && !editing && !handed && (canHand || canSnooze || bookmark) ? moreButton : null}
               {open && onAnswer && !handed ? closeButton : null}
             </div>
           ) : null}
@@ -4993,6 +5035,7 @@ function Bubble({
         {media.length ? (
           <RegionBadgeContext.Provider value={badges}>
             <MediaRow
+              id={m.id}
               ts={m.ts}
               parts={media}
               baseDir={workDir(currentAgent)}
@@ -5084,6 +5127,7 @@ function Bubble({
  * one picture replies to that one (FileMenu).
  */
 function MediaRow({
+  id,
   ts,
   parts,
   defs,
@@ -5093,6 +5137,7 @@ function MediaRow({
   mark,
   children,
 }: {
+  id: string;
   ts: number;
   /** The group's blocks, and what their pictures are read against. */
   parts: string[];
@@ -5114,6 +5159,9 @@ function MediaRow({
   // A group of clips only has nothing a reply can quote. Reading it parses
   // markdown, so only new content does it, not each redraw of a long chat.
   const words = parts.join("\n\n");
+  useEffect(() => {
+    if (row.current) pictureWords.set(row.current, words);
+  }, [words]);
   const can = !!onReply;
   const some = useMemo(() => can && pictures().length > 0, [can, words, defs, baseDir]);
   return (
@@ -5131,6 +5179,7 @@ function MediaRow({
         }
         rate={rate}
       />
+      <PictureMark id={id} words={words} />
       {mark}
     </div>
   );
