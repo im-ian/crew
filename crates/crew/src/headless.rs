@@ -806,9 +806,19 @@ pub mod testing {
 
 /// Tests ring the first-output watch when they choose: once the stand-in
 /// CLI has shown it started, so a slow start on a loaded machine is not
-/// taken for a stall. Its own timer is set far off by the test.
+/// taken for a stall. Its own timer is set far off by the test. This one is
+/// for a stand-in that hangs: it is asked once, for a moment, and given up
+/// whatever a loaded machine makes of that.
 #[cfg(test)]
 pub fn ring_first_output_watch(session: &Arc<HeadlessSession>) {
+    let once = Duration::from_millis(300);
+    ring_first_output_watch_for(session, once, once);
+}
+
+/// `ring_first_output_watch` with the waits of `watch_first_output`. Returns
+/// once the watch is done with the turn.
+#[cfg(test)]
+pub fn ring_first_output_watch_for(session: &Arc<HeadlessSession>, life: Duration, limit: Duration) {
     let Some(generation) = session.inner.lock().ok().map(|inner| inner.generation) else {
         return;
     };
@@ -817,7 +827,7 @@ pub fn ring_first_output_watch(session: &Arc<HeadlessSession>) {
         .lock()
         .ok()
         .and_then(|inner| inner.in_flight.as_ref().map(|f| f.serial));
-    give_back_if_unheard(Arc::clone(session), generation, serial);
+    watch_first_output(Arc::clone(session), generation, serial, life, limit);
 }
 
 pub fn set_first_output_timeout(session: &HeadlessSession, wait: Duration) {
@@ -852,15 +862,8 @@ fn pull_turn(
             return None;
         }
     }
-    if only_unheard {
-        let unheard = inner.turn_running()
-            && inner
-                .in_flight
-                .as_ref()
-                .is_some_and(|flight| !flight.got_output && serial.is_none_or(|s| flight.serial == s));
-        if !unheard {
-            return None;
-        }
+    if only_unheard && !still_unheard(&inner, serial) {
+        return None;
     }
     let pulled = claim_turn(&mut inner);
     Some(PulledTurn {
@@ -905,8 +908,9 @@ fn arm_first_output_watch(session: Arc<HeadlessSession>, generation: u64, cli: C
     if std::thread::Builder::new()
         .name(format!("crew-silent-{id}"))
         .spawn(move || {
-            std::thread::sleep(wait);
-            give_back_if_unheard(session, generation, serial);
+            let life = LIFE_WAIT.min(wait / 2);
+            std::thread::sleep(wait - life);
+            watch_first_output(session, generation, serial, life, HOLD_LIMIT.saturating_sub(wait - life));
         })
         .is_err()
     {
@@ -914,8 +918,66 @@ fn arm_first_output_watch(session: Arc<HeadlessSession>, generation: u64, cli: C
     }
 }
 
-/// No stdout within the CLI's limit: it is stuck, not thinking. A line already arrived
-/// and the process is quiet because a tool is running, so that turn stays.
+/// How long a CLI that has said nothing gets to show it is alive. It is the
+/// last part of its `first_output_limit`, so one that is stuck still goes on
+/// time.
+const LIFE_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a CLI that is alive may keep a prompt without starting on it.
+const HOLD_LIMIT: Duration = Duration::from_secs(180);
+
+/// The end of the first-output limit. Silence alone does not say the CLI is
+/// stuck: Claude can take a prompt and hold it for half a minute before its
+/// first line, when the turn before has only just ended, when a hook runs
+/// first, or while it reads a long session. Dropping the session then threw
+/// the conversation away and started the wait over. So it is asked, and while
+/// it shows it is alive (`live::shows_life`) it keeps its session and the
+/// prompt, for `limit` at most. One that shows nothing for `life` is given up.
+fn watch_first_output(
+    session: Arc<HeadlessSession>,
+    generation: u64,
+    serial: Option<u64>,
+    life: Duration,
+    limit: Duration,
+) {
+    let start = Instant::now();
+    let mut told = false;
+    while start.elapsed() < limit {
+        let asked = Instant::now();
+        let waiting = || {
+            session.inner.lock().is_ok_and(|inner| {
+                inner.generation == generation && still_unheard(&inner, serial)
+            })
+        };
+        let sign = live::shows_life(&session, life, &waiting);
+        if !waiting() {
+            return;
+        }
+        let Some(sign) = sign else {
+            break;
+        };
+        if !told {
+            told = true;
+            eprintln!("[crew] {}: the CLI has not started on the prompt yet but {sign}, waiting for it", session.id);
+        }
+        std::thread::sleep(life.saturating_sub(asked.elapsed()));
+    }
+    give_back_if_unheard(session, generation, serial);
+}
+
+/// The turn runs, and no stdout line of it has come. With a serial, only
+/// when it is that turn.
+fn still_unheard(inner: &HeadlessInner, serial: Option<u64>) -> bool {
+    inner.turn_running()
+        && inner
+            .in_flight
+            .as_ref()
+            .is_some_and(|flight| !flight.got_output && serial.is_none_or(|s| flight.serial == s))
+}
+
+/// No stdout within the CLI's limit, and no sign of life: it is stuck, not
+/// thinking. When a line already arrived, the process is quiet because a tool
+/// is running, so that turn stays.
 ///
 /// A resumed session can be what hangs (grok never opens a session whose
 /// last process was killed while a `monitor` ran), and every later resume

@@ -60,8 +60,20 @@ pub fn start_time(pid: u32) -> Option<u64> {
 /// `start_time`, or the OS error when the process cannot be opened or its
 /// times cannot be read.
 pub fn start_time_os(pid: u32) -> Result<u64, u32> {
+    times(pid).map(|[created, ..]| created)
+}
+
+/// CPU time `pid` has used so far, itself and not its children.
+pub fn cpu_time(pid: u32) -> Option<std::time::Duration> {
+    let [_, kernel, user] = times(pid).ok()?;
+    Some(std::time::Duration::from_nanos((kernel + user).saturating_mul(100)))
+}
+
+/// When `pid` started and its kernel and user time, each in 100 ns units.
+fn times(pid: u32) -> Result<[u64; 3], u32> {
     use windows_sys::Win32::Foundation::{GetLastError, FILETIME};
     use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let units = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
     // SAFETY: the handle is closed before returning, and each out value is a
     // `FILETIME`. The error is read before `CloseHandle`, which would replace it.
     unsafe {
@@ -75,7 +87,7 @@ pub fn start_time_os(pid: u32) -> Result<u64, u32> {
         let err = if ok == 0 { GetLastError() } else { 0 };
         CloseHandle(process);
         if ok != 0 {
-            Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+            Ok([units(created), units(kernel), units(user)])
         } else {
             Err(err)
         }

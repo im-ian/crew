@@ -15453,6 +15453,89 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
         });
     }
 
+    /// A Claude that takes the prompt with "하나" in its resumed session and
+    /// holds it: it says nothing of it, answers Crew's questions, and starts
+    /// on it after `starts_after` of them. Logs `resume|` or `fresh|` for each
+    /// time it got the prompt. A new session answers at once.
+    fn holds_the_prompt(log: &std::path::Path, starts_after: u32) -> String {
+        format!(
+            r#"case "$last" in *하나*)
+  case " $* " in *' --resume '*) mode=resume ;; *) mode=fresh ;; esac
+  printf '%s|' "$mode" >> '{log}'
+  n=0
+  while [ $mode = resume ] && [ $n -lt {starts_after} ] && IFS= read -r line; do
+    case "$line" in *control_request*) n=$((n+1)); printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success"}}}}' ;; esac
+  done ;;
+esac
+printf '%s\n' '{{"type":"system","subtype":"init","session_id":"held-session"}}' '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"답이에요"}}]}}}}' '{{"type":"result","subtype":"success"}}'"#,
+            log = log.display(),
+        )
+    }
+
+    /// Claude had the prompt and was alive, but had not started on it when the
+    /// first-output limit ran out: the turn before had only just ended. Crew
+    /// dropped its session and sent the prompt again on a new one, so the user
+    /// waited for nothing and the bot forgot the conversation. It is asked
+    /// whether it is alive, keeps the prompt, and answers in its session.
+    #[test]
+    fn a_living_claude_that_has_not_started_keeps_its_session() {
+        paths::testing::with_home("held-prompt", || {
+            let bot = test_id("held");
+            let log = paths::home_dir().join("prompts");
+            fake_bot_running(&bot, &holds_the_prompt(&log, 2));
+            wait_idle(&bot);
+            hold_output_watch(&bot);
+            resume_from(&bot, "held-session");
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the prompt never came", || {
+                fs::read_to_string(&log).is_ok_and(|s| s == "resume|")
+            });
+            let said = assistant_texts(&bot).len();
+            // It is asked twice, and starts after the second.
+            headless::ring_first_output_watch_for(
+                &headless_of(&bot).unwrap(),
+                Duration::from_secs(5),
+                Duration::from_secs(120),
+            );
+            wait_idle(&bot);
+            assert_eq!(fs::read_to_string(&log).unwrap(), "resume|", "sent again");
+            assert_eq!(assistant_texts(&bot).len(), said + 1);
+            assert_eq!(headless::load_session(&bot).as_deref(), Some("held-session"));
+            assert!(queued_text(&bot).is_empty(), "{:?}", queued_text(&bot));
+            assert!(crew_lines(&bot).is_empty(), "{:?}", crew_lines(&bot));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// Alive is not enough for ever: one that still has not started when the
+    /// longer limit is up is given up as a stuck one is.
+    #[test]
+    fn a_living_claude_that_never_starts_is_given_up_in_the_end() {
+        paths::testing::with_home("held-for-ever", || {
+            let bot = test_id("forever");
+            let log = paths::home_dir().join("prompts");
+            fake_bot_running(&bot, &holds_the_prompt(&log, 1000));
+            wait_idle(&bot);
+            hold_output_watch(&bot);
+            resume_from(&bot, "held-session");
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the prompt never came", || {
+                fs::read_to_string(&log).is_ok_and(|s| s == "resume|")
+            });
+            headless::ring_first_output_watch_for(
+                &headless_of(&bot).unwrap(),
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+            );
+            eventually(Duration::from_secs(10), "never sent again", || {
+                fs::read_to_string(&log).is_ok_and(|s| s == "resume|fresh|")
+            });
+            wait_idle(&bot);
+            assert!(queued_text(&bot).is_empty(), "{:?}", queued_text(&bot));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     /// The new session hangs as well. That is one retry, not a loop: the line
     /// waits again and the chat says the CLI is not responding.
     #[test]
@@ -15801,7 +15884,7 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s2"}}' '{{"type"
                 "printf '%s|' \"$last\" >> '{log}'\n{}",
                 r#"case "$last" in *살았*) printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"alive"}]}}'
 while IFS= read -r line; do case "$line" in
-*control_request*) printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
+*'"interrupt"'*) printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}' ;;
 *) printf '%s|' "$line" >> "$LOG"; printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"later"}]}}' '{"type":"result","subtype":"success"}' ;;
 esac; done ;; esac"#
                     .replace("$LOG", &log.display().to_string()),
@@ -23937,6 +24020,7 @@ fi
 n=0; slow=; deaf=
 handle() {{
   printf '%s\n' "$1" >> '{stdin}'
+  case "$1" in *'"mcp_status"'*) printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success"}}}}'; return ;; esac
   case "$1" in *control_request*)
     [ -n "$deaf" ] && return
     [ -n "$slow" ] && sleep 0.3
@@ -28269,6 +28353,7 @@ text() { say "{\"type\":\"text\",\"text\":\"$1\"}"; }
 told() { printf '%s\n' "{\"type\":\"system\",\"subtype\":\"task_notification\",\"tool_use_id\":\"$1\",\"status\":\"$2\",\"summary\":\"found\"}"; }
 result() { printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'; }
 handle() {
+  case "$1" in *'"mcp_status"'*) printf '%s\n' '{"type":"control_response","response":{"subtype":"success"}}'; return ;; esac
   case "$1" in *control_request*)
     [ -n "$deaf" ] && return
     [ -n "$fg" ] && told toolu_fg stopped
