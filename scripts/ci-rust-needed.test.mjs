@@ -38,6 +38,20 @@ test("one file outside them, or one Rust reads, runs it", () => {
 
 test("nothing found is not known, so it runs", () => assert.equal(needsRust([]), true));
 
+test("what only Windows runs or builds from runs it", () => {
+  for (const path of [
+    "scripts/windows-smoke.ps1",
+    "scripts/windows-check.sh",
+    "scripts/e2e/windows-e2e.mjs",
+    "crates/crew/tauri.windows.conf.json",
+    "crates/crew/icons/icon.ico",
+    ".github/workflows/e2e-windows.yml",
+  ]) {
+    assert.ok(tracked.has(path), `${path} is gone: name what took its place`);
+    assert.equal(needsRust([path]), true, path);
+  }
+});
+
 // ---- what changed, from a real merge ---------------------------------------
 
 /** A repository at the merge GitHub checks out for a pull request. */
@@ -228,16 +242,22 @@ function job(key) {
   return body;
 }
 
+/** A job skipped on a clear "false" only, not on a failed or missing answer. */
+const SKIPPABLE =
+  /^    if: \$\{\{ !cancelled\(\) && \(needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.rust != 'false'\) \}\}$/m;
+
+test("the Windows checks are skipped as the macOS one is", () => {
+  for (const key of ["rust-macos", "windows"]) {
+    assert.match(job(key), /^    needs: changes$/m, key);
+    assert.match(job(key), SKIPPABLE, key);
+  }
+});
+
 test("the required check always runs, and waits for the macOS one", () => {
   const gate = job("rust");
   assert.match(gate, /^    name: Rust$/m);
   assert.match(gate, /^    if: always\(\)$/m);
   assert.match(gate, /^    needs: \[changes, rust-macos\]$/m);
-  // The macOS check is skipped on a clear "false" only.
-  assert.match(
-    job("rust-macos"),
-    /^    if: \$\{\{ !cancelled\(\) && \(needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.rust != 'false'\) \}\}$/m,
-  );
   assert.match(job("changes"), /^    if: github\.event_name == 'pull_request'$/m);
 });
 

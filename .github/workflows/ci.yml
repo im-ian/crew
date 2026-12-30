@@ -52,9 +52,10 @@ jobs:
         run: npm run build
         working-directory: crates/crew/ui
 
-  # A pull request that changes only the UI or the docs skips the macOS check:
-  # those runners are few, and a job that waits 15 minutes for one is
-  # cancelled. A push to main always runs it.
+  # A pull request that changes only the UI or the docs skips the macOS and
+  # Windows checks: those runners are few, a job that waits 15 minutes for one
+  # is cancelled, and a Windows one takes about 20 minutes. A push to main
+  # always runs them.
   changes:
     name: Changed files
     if: github.event_name == 'pull_request'
@@ -135,6 +136,9 @@ jobs:
   # starts and answers here, so a failure is a failed check like the others.
   windows:
     name: Windows (${{ matrix.arch }})
+    needs: changes
+    # Skipped as the macOS check is: on a clear "false" only.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:

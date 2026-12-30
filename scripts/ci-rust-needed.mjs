@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-// Whether a pull request needs the macOS Rust check (.github/workflows/ci.yml).
-// One that changes only the UI or the docs does not. Whatever is not known to
-// be safe to skip runs the check.
+// Whether a pull request needs the macOS Rust check and the Windows checks
+// (.github/workflows/ci.yml). One that changes only the UI or the docs does
+// not. Whatever is not known to be safe to skip runs them.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 export const UI = "crates/crew/ui/";
 
 /**
- * UI files the Rust side reads: a change to one runs the check. The test next
+ * UI files the Rust side reads: a change to one runs the checks. The test next
  * to this file finds them in the Rust code, and fails when this list differs.
  */
 export const RUST_READS = [
@@ -31,7 +31,7 @@ export function isUiOrDoc(path) {
   return path.startsWith(UI) || path.startsWith("docs/") || path.endsWith(".md");
 }
 
-/** No paths means the change is not known, so the check runs. */
+/** No paths means the change is not known, so the checks run. */
 export function needsRust(paths) {
   return paths.length === 0 || paths.some((path) => !isUiOrDoc(path) || RUST_READS.includes(path));
 }
@@ -57,9 +57,9 @@ function main() {
     rust = needsRust(paths);
     console.log(`${paths.length} changed:\n${paths.join("\n")}`);
   } catch (err) {
-    console.log(`::warning::Could not tell what changed, so the Rust check runs: ${err.message.split("\n")[0]}`);
+    console.log(`::warning::Could not tell what changed, so the macOS and Windows checks run: ${err.message.split("\n")[0]}`);
   }
-  console.log(rust ? "The macOS Rust check runs." : "Only the UI or the docs changed: no macOS Rust check.");
+  console.log(rust ? "The macOS and Windows checks run." : "Only the UI or the docs changed: no macOS or Windows check.");
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `rust=${rust}\n`);
 }
 
