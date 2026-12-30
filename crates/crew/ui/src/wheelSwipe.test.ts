@@ -139,6 +139,14 @@ describe("with the app's word on the fingers (macOS)", () => {
     expect(arrow()!.classList.contains("is-saved")).toBe(false);
   });
 
+  it("shows a save the same way on a picture group", () => {
+    bubble().className = "msg-media";
+    swipe(LEFT, $("#a .msg-media"));
+    expect(marks).toEqual(["a"]);
+    expect(arrow()!.classList.contains("is-saved")).toBe(true);
+    expect($("#a .bookmark-btn").dataset.swiped).toBe("");
+  });
+
   it("does only what the side it was let go on does", () => {
     say("begin");
     push(RIGHT);
