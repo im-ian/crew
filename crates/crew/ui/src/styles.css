@@ -14816,32 +14816,61 @@ textarea.answer-long {
 .login-line {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-8);
   flex-wrap: wrap;
   justify-content: center;
 }
 .login-line.is-done { opacity: 0.8; }
-.login-dialog { width: min(720px, 94vw); }
-.login-hint { margin: 0 0 var(--space-2); color: var(--muted); font-size: var(--text-md); }
+/* A phone keeps the sheet's full width. */
+@media (min-width: 641px) { .dialog.login-dialog { width: min(640px, calc(100% - 40px)); } }
+.login-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-6);
+  margin: var(--space-8) 0 0;
+  color: var(--muted);
+  font-size: var(--text-lg);
+  line-height: 1.45;
+}
+.login-hint svg { flex: none; margin-top: var(--space-2); }
+.login-hint.is-done svg { color: var(--idle); }
+.login-hint.is-failed svg { color: var(--blocked); }
+/* One height whether the CLI has drawn yet or not, so the dialog stays put. */
 .login-screen {
-  margin: 0;
-  max-height: 46vh;
+  height: clamp(150px, 32vh, 280px);
+  margin: var(--space-16) 0 0;
   overflow: auto;
-  padding: var(--space-3);
-  border-radius: 8px;
-  background: var(--hover);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.4;
+  padding: var(--space-12) var(--space-14);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+  line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.login-screen.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-8);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: var(--text-md);
+}
 .login-screen a { color: var(--link); text-decoration: underline; }
-.login-error { margin: var(--space-2) 0 0; color: var(--danger); font-size: var(--text-md); }
-.login-type { display: flex; gap: var(--space-2); margin-top: var(--space-3); }
-.login-type input { flex: 1; min-width: 0; }
-.login-keys { display: flex; gap: var(--space-2); margin-top: var(--space-2); flex-wrap: wrap; }
-.login-keys-gap { flex: 1; }
+.login-error { margin: var(--space-8) 0 0; color: var(--blocked); font-size: var(--text-md); overflow-wrap: anywhere; }
+.login-type { margin-top: var(--space-16); }
+.login-row { display: flex; gap: var(--space-8); }
+.login-row .textin { flex: 1; min-width: 0; }
+.login-row .ghost { flex: none; }
+.login-keys { display: flex; gap: var(--space-6); }
+.login-dialog :is(.ghost, .textin):disabled { opacity: 0.5; cursor: default; }
+.login-open { display: inline-flex; align-items: center; gap: var(--space-6); }
+@media (max-width: 640px), (pointer: coarse) {
+  .login-keys .ghost.sm { min-width: 44px; height: 44px; justify-content: center; }
+}
 
 /* Crew's "which account" card (AccountCard): the card's width, a head with
    the site's icon, one row per account, and a foot with "keep", the time the

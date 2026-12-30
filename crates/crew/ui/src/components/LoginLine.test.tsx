@@ -5,7 +5,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { translate } from "../i18n";
-import { LoginLine, screenParts } from "./LoginLine";
+import { LoginLine, loginUrl, screenParts } from "./LoginLine";
 
 vi.mock("../LocaleContext", () => {
   const t = (key: Parameters<typeof translate>[1], vars?: Parameters<typeof translate>[2]) =>
@@ -74,6 +74,73 @@ describe("LoginLine", () => {
       (document.querySelector(".login-type") as HTMLFormElement).requestSubmit();
     });
     expect(calls).toContainEqual({ cmd: "login_input", args: { agent: "bot-1", data: "abc\r" } });
+  });
+
+  async function openLogin(next: typeof screen) {
+    screen = next;
+    mount(<LoginLine agent="bot-1" text="Claude 로그인이 필요해요." done={false} id="r1" />);
+    await act(async () => {
+      (document.querySelector(".login-line-go") as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  }
+  const button = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>(".login-dialog button")].find((b) => b.textContent === label);
+
+  it("is drawn outside the chat's line, which would center and shrink its text", async () => {
+    await openLogin({ cli: "claude", text: "", state: "running" });
+    expect(document.querySelector(".login-dialog")).not.toBeNull();
+    expect(document.querySelector(".login-line .login-dialog")).toBeNull();
+  });
+
+  it("holds the screen's place and says it is loading until the CLI draws", async () => {
+    await openLogin({ cli: "claude", text: "\n  \n", state: "running" });
+    expect(document.querySelector(".login-screen.is-empty")?.textContent).toBe("로그인 화면을 불러오고 있어요.");
+    expect(button("브라우저에서 로그인 열기")).toBeUndefined();
+  });
+
+  it("opens the sign-in page from the main button and keeps the keys", async () => {
+    await openLogin({ cli: "claude", text: "visit: https://claude.ai/oauth/authorize?x=1", state: "running" });
+    const open = button("브라우저에서 로그인 열기")!;
+    expect(open.className).toContain("primary");
+    await act(async () => open.click());
+    expect(calls).toContainEqual({ cmd: "open_url", args: { url: "https://claude.ai/oauth/authorize?x=1" } });
+    await act(async () => button("↓")!.click());
+    expect(calls).toContainEqual({ cmd: "login_input", args: { agent: "bot-1", data: "\x1b[B" } });
+  });
+
+  it("offers another try after a failure, and Escape closes without cancelling", async () => {
+    await openLogin({ cli: "claude", text: "expired", state: "failed" });
+    expect(document.querySelector(".login-hint")?.textContent).toBe("로그인하지 못했어요. 다시 시도해 주세요.");
+    calls.length = 0;
+    await act(async () => button("다시 시도")!.click());
+    expect(calls.some((c) => c.cmd === "login_start")).toBe(true);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector(".login-dialog")).toBeNull();
+    expect(calls.some((c) => c.cmd === "login_cancel")).toBe(false);
+  });
+});
+
+describe("loginUrl", () => {
+  it("takes the sign-in page, not the CLI's own server or a help page", () => {
+    const codex =
+      "Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to:\n\nhttps://auth.openai.com/oauth/authorize?a=1";
+    expect(loginUrl(codex)).toBe("https://auth.openai.com/oauth/authorize?a=1");
+    expect(loginUrl("Open https://github.com/login/device.")).toBe("https://github.com/login/device");
+    expect(loginUrl("Terms: https://example.com/terms")).toBeNull();
+    expect(loginUrl("Loading")).toBeNull();
+  });
+
+  it("does not offer an address the CLI broke over two lines", () => {
+    const head = "https://example.com/oauth?".padEnd(100, "a");
+    expect(loginUrl(`${head}\nbbbb`)).toBeNull();
+    expect(loginUrl(`${head}\n\nPaste code:`)).toBe(head);
+    // The terminal's own wrapping comes back as one line.
+    expect(loginUrl(`${head}bbbb\nPaste code:`)).toBe(`${head}bbbb`);
   });
 });
 
