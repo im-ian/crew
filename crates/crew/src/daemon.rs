@@ -17989,6 +17989,8 @@ fi"#,
     /// A stand-in Claude whose first `refusals` turns end on the sign-in error
     /// `said`, and which answers "done" after them. Each turn is counted in
     /// `turns`.
+    /// Making it clears what the login tests set (`fake_claude`): set
+    /// `recheck_every` after it.
     fn refusing_bot(tag: &str, refusals: u32, said: &str) -> String {
         let bot = test_id(tag);
         let turns = paths::home_dir().join("turns");
@@ -18063,8 +18065,8 @@ fi"#,
     fn a_token_the_server_refuses_needs_a_login_whatever_the_status_says() {
         paths::testing::with_home("login-refused", || {
             let _login = LoginReset::new();
-            crate::login::recheck_every(Some(Duration::from_millis(50)));
             let bot = refusing_bot("refused", 99, SAYS_REVOKED);
+            crate::login::recheck_every(Some(Duration::from_millis(50)));
             says_signed_in(true);
             send_agent(&bot, "하나").unwrap();
             eventually(Duration::from_secs(10), "the login line never came", || login_rows(&bot) == 1);
@@ -18084,8 +18086,8 @@ fi"#,
     fn a_mark_comes_off_once_the_cli_says_it_is_signed_in() {
         paths::testing::with_home("login-recheck", || {
             let _login = LoginReset::new();
-            crate::login::recheck_every(Some(Duration::from_millis(50)));
             let bot = refusing_bot("recheck", 1, SAYS_OUT);
+            crate::login::recheck_every(Some(Duration::from_millis(50)));
             says_signed_in(false);
             send_agent(&bot, "하나").unwrap();
             eventually(Duration::from_secs(10), "the login line never came", || login_rows(&bot) == 1);
@@ -18108,8 +18110,8 @@ fi"#,
     fn a_cli_that_never_takes_a_turn_is_not_sent_to_for_ever() {
         paths::testing::with_home("login-loop", || {
             let _login = LoginReset::new();
-            crate::login::recheck_every(Some(Duration::from_millis(20)));
             let bot = refusing_bot("loop", 999, SAYS_OUT);
+            crate::login::recheck_every(Some(Duration::from_millis(20)));
             says_signed_in(true);
             send_agent(&bot, "하나").unwrap();
             // The first try, the one sent again, and one for each time it came off.
