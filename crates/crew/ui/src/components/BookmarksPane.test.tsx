@@ -31,6 +31,7 @@ let host: HTMLDivElement | undefined;
 let asked: [string, Record<string, unknown>][] = [];
 let marks: Record<string, string[]> = {};
 let listFails = false;
+let cards: string[] = [];
 
 const NOW = Date.now();
 const rows = [
@@ -50,12 +51,14 @@ const person = (id: string, name: string) => ({
   last_ts: 1,
   preview: "",
   bookmarks: marks[id] ?? [],
+  bookmarked_parts: cards.includes(id) ? [{ id: "c1", part: { kind: "card" } }] : [],
 });
 
 beforeEach(() => {
   asked = [];
   marks = { impl: ["m1"], rev: ["r1", "r2"] };
   listFails = false;
+  cards = [];
   localStorage.clear();
   localStorage.setItem("crew.locale", "ko");
   localStorage.setItem("crew.last-chat", "impl");
@@ -94,7 +97,13 @@ beforeEach(() => {
           return { enabled: false, leadOnly: false };
         case "bookmarks":
           if (listFails) return Promise.reject(new Error("daemon"));
-          return rows.filter((r) => marks[r.agent]?.includes(r.id));
+          return [
+            ...rows.filter((r) => marks[r.agent]?.includes(r.id)),
+            ...cards.map((agent) => ({
+              ...{ agent, id: "c1", mine: false, ts: NOW, at: 4, preview: "" },
+              ...{ card: "secret", part: { kind: "card" } },
+            })),
+          ];
         case "set_bookmark": {
           const agent = a.agent as string;
           marks[agent] = (marks[agent] ?? []).filter((x) => x !== a.id);
@@ -201,6 +210,21 @@ describe("the bookmark list", () => {
     expect(names()).toEqual(["구현", "리뷰어"]);
     expect($(".rail-bookmarks-count").textContent).toBe("2");
     expect(document.querySelector(".bm-pane")).not.toBeNull();
+  });
+
+  it("labels a card's line and takes off only that part", async () => {
+    marks = {};
+    cards = ["impl"];
+    await start();
+    await open();
+    expect($(".bm-preview").textContent).toBe("시크릿 요청");
+    await press($(".bm-remove"));
+    expect(asked.find(([c]) => c === "set_bookmark")?.[1]).toEqual({
+      agent: "impl",
+      id: "c1",
+      on: false,
+      part: { kind: "card" },
+    });
   });
 
   it("follows a change made in another window", async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { isMarked } from "./bookmarkHold";
 import { plainText } from "./reply";
 import type { AgentInfo, BookmarkItem } from "./types";
 
@@ -9,8 +10,8 @@ export type BookmarkMemo = { bot: string | null; query: string; scroll: number }
 /** Changes whenever any chat's bookmarks do, from this window or another. */
 function signature(agents: readonly AgentInfo[]): string {
   return agents
-    .filter((a) => a.bookmarks?.length)
-    .map((a) => `${a.id}:${a.bookmarks!.join(",")}`)
+    .filter((a) => a.bookmarks?.length || a.bookmarked_parts?.length)
+    .map((a) => `${a.id}:${JSON.stringify([a.bookmarks, a.bookmarked_parts])}`)
     .join(";");
 }
 
@@ -22,8 +23,13 @@ export function shownBookmarks(
   items: readonly BookmarkItem[],
   agents: readonly AgentInfo[],
 ): BookmarkItem[] {
-  const kept = new Map(agents.map((a) => [a.id, new Set(a.bookmarks)]));
-  return items.filter((i) => kept.get(i.agent)?.has(i.id)).sort((a, b) => b.ts - a.ts);
+  const bots = new Map(agents.map((a) => [a.id, a]));
+  return items
+    .filter((i) => {
+      const bot = bots.get(i.agent);
+      return bot && isMarked(bot, i.id, i.part);
+    })
+    .sort((a, b) => b.ts - a.ts);
 }
 
 /**

@@ -13,6 +13,17 @@ describe("the bookmark list", () => {
     expect(shown.map((i) => i.id)).toEqual(["new", "old"]);
   });
 
+  it("keeps a picture and a card only while that part is bookmarked", () => {
+    const picture = { kind: "image", path: "/a.png" } as const;
+    const items = [
+      { ...item("a", "m", 3), part: picture },
+      { ...item("a", "m", 2), part: { kind: "card" } as const },
+      item("a", "m", 1),
+    ];
+    const agent = { ...bot("a"), bookmarked_parts: [{ id: "m", part: picture }] };
+    expect(shownBookmarks(items, [agent]).map((i) => i.part)).toEqual([picture]);
+  });
+
   it("takes the markdown marks off a preview, cut ones too", () => {
     expect(previewWords("`a → b` 로 **바꿨어요**. [문서](https://x.dev)")).toBe("a → b 로 바꿨어요. 문서");
     expect(previewWords("## 결과 다 됐어요. ### 다음 - 확인")).toBe("결과 다 됐어요. 다음 - 확인");

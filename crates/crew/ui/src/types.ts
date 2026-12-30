@@ -865,5 +865,5 @@ export type BookmarkItem = {
   /** The bookmark is the message's card; its `preview` is the title. */
   card?: "question" | "secret" | "approval";
   /** The one part of the message that is bookmarked; absent for its words. */
-  part?: { kind: "image"; path: string } | { kind: "card" };
+  part?: BookmarkPart;
 };

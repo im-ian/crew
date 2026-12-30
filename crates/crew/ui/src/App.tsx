@@ -1335,7 +1335,7 @@ export function App() {
             memo={bookmarkMemo.current}
             phone={mobile}
             onOpen={(agent, id) => crew.selectAgent(agent, id)}
-            onRemove={(item) => crew.setBookmark(item.agent, item.id, false)}
+            onRemove={(item) => crew.setBookmark(item.agent, item.id, false, item.part)}
             onOpenRail={mobile ? () => setRailOpen(true) : undefined}
           />
         ) : null}
