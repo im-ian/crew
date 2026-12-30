@@ -30,6 +30,13 @@ describe("a bookmark press against the bot list", () => {
     ]);
   });
 
+  it("takes two spellings of a picture's name for one", () => {
+    const marks = holdMarks();
+    marks.press("dev", "a", true, { kind: "image", path: "/my%20shot.png" });
+    marks.press("dev", "a", true, { kind: "image", path: "/my shot.png" });
+    expect(marks.apply(list(), marks.ask())[0].bookmarked_parts).toHaveLength(1);
+  });
+
   it("does not let an earlier refusal undo a later press", () => {
     const marks = holdMarks();
     const first = marks.press("dev", "a", true);

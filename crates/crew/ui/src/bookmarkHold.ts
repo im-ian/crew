@@ -1,7 +1,12 @@
+import { decodePathPercents } from "./markdown";
 import type { AgentInfo, BookmarkPart } from "./types";
 
+// The daemon keeps a picture's path as the message writes it, which may spell
+// a name's escapes differently from the rendered picture.
 const samePart = (a: BookmarkPart, b: BookmarkPart) =>
-  a.kind === "card" ? b.kind === "card" : b.kind === "image" && a.path === b.path;
+  a.kind === "card"
+    ? b.kind === "card"
+    : b.kind === "image" && decodePathPercents(a.path) === decodePathPercents(b.path);
 
 /** Whether `a` marks message `id`, or that part of it. */
 export function isMarked(a: AgentInfo, id: string, part?: BookmarkPart): boolean {

@@ -1026,8 +1026,8 @@ export function App() {
             showTools={showTools}
             lookAtCaret={false}
             split
-            onBookmark={(msg, on) => {
-              if (id) crew.setBookmark(id, msg, on);
+            onBookmark={(msg, on, part) => {
+              if (id) crew.setBookmark(id, msg, on, part);
             }}
           />
         </section>
@@ -1091,7 +1091,7 @@ export function App() {
           onReply={(target) => composerRef.current?.replyTo(target)}
           onBookmark={
             crew.selectedKind === "agent" && crew.selected
-              ? (msg, on) => crew.setBookmark(crew.selected!, msg, on)
+              ? (msg, on, part) => crew.setBookmark(crew.selected!, msg, on, part)
               : undefined
           }
           onJump={crew.highlightMessage}

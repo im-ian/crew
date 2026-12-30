@@ -22,7 +22,7 @@ vi.mock("../pictureAlbum", async (original) => {
   const real = await original<typeof import("../pictureAlbum")>();
   return {
     ...real,
-    pictureRefs: (...args: Parameters<typeof real.pictureRefs>) => (parsed(), real.pictureRefs(...args)),
+    pictureSources: (...args: Parameters<typeof real.pictureSources>) => (parsed(), real.pictureSources(...args)),
   };
 });
 
@@ -68,6 +68,9 @@ let root: Root;
 let host: HTMLDivElement;
 const onReply = vi.fn<(target: ReplyTarget) => void>();
 
+const onBookmark = vi.fn();
+let shown = bot;
+
 async function draw(message: ChatMessage) {
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -81,10 +84,11 @@ async function redraw(message: ChatMessage) {
       <>
         <ChatThread
           messages={[message]}
-          agents={[bot]}
+          agents={[shown]}
           selected="a"
           selectedKind="agent"
-          currentAgent={bot}
+          currentAgent={shown}
+          onBookmark={onBookmark}
           stick
           onStick={() => {}}
           onSelectAgent={() => {}}
@@ -108,6 +112,8 @@ const marks = () => all(".rate-mark").map((m) => (m.closest(".media-row") ? "pic
 beforeEach(() => {
   store.clear();
   onReply.mockClear();
+  onBookmark.mockClear();
+  shown = bot;
   act(() => resetFeedbackStore());
 });
 
@@ -122,7 +128,7 @@ describe("a message's pictures", () => {
     const actions = $(".media-row > .msg-actions");
     expect(actions.querySelector(".msg-time")).not.toBeNull();
     expect(actions.querySelectorAll(".rate-btn")).toHaveLength(2);
-    expect(actions.querySelectorAll(".copy-btn:not(.reply-btn):not(.rate-btn)")).toHaveLength(0);
+    expect(actions.querySelectorAll(".copy-btn:not(.reply-btn):not(.rate-btn):not(.bookmark-btn)")).toHaveLength(0);
     await click(actions.querySelector(".reply-btn")!);
     expect(onReply.mock.lastCall![0].refs).toEqual(["/tmp/a.png", "/tmp/b.png"]);
   });
@@ -137,7 +143,7 @@ describe("a message's pictures", () => {
   it("offer a right-clicked picture alone above its file's rows", async () => {
     await draw(said(PICS));
     await rightClick(all(".media-row img")[1]);
-    expect(rows(".file-menu").slice(0, 3)).toEqual(["답장", "좋아요", "아쉬워요"]);
+    expect(rows(".file-menu").slice(0, 4)).toEqual(["답장", "북마크에 넣기", "좋아요", "아쉬워요"]);
     await click(all(".file-menu .ctx button")[0]);
     expect(onReply.mock.lastCall![0]).toMatchObject({ from: "picture", text: "/tmp/b.png" });
     expect(onReply.mock.lastCall![0].refs).toBeUndefined();
@@ -198,8 +204,8 @@ describe("a message's pictures", () => {
     expect(keepsSideways(img)).toBe(false);
     const hit = replyRow(img)!;
     expect(hit.bubble.className).toBe("msg-media");
-    // No bookmark for pictures yet: the row does not go left.
-    expect(hit.bookmark).toBeNull();
+    // Its bookmark button is what a swipe to the left presses.
+    expect(hit.bookmark).not.toBeNull();
   });
 
   it("do not show their buttons for a tap that opens the preview", async () => {
@@ -208,6 +214,63 @@ describe("a message's pictures", () => {
     await click($(".media-row img"));
     expect($(".media-row").classList.contains("show-actions")).toBe(false);
     off();
+  });
+});
+
+const image = (path: string) => ({ kind: "image" as const, path });
+const keeps = (...paths: string[]) => ({ ...bot, bookmarked_parts: paths.map((path) => ({ id: "r1", part: image(path) })) });
+
+describe("a picture bookmark", () => {
+  it("is taken of all of a group's pictures by its button, and off them again", async () => {
+    await draw(said(PICS));
+    expect(all(".media-row .bookmark-mark")).toHaveLength(0);
+    await click($(".media-row .bookmark-btn"));
+    expect(onBookmark.mock.calls).toEqual([
+      ["r1", true, image("/tmp/a.png")],
+      ["r1", true, image("/tmp/b.png")],
+    ]);
+    onBookmark.mockClear();
+    shown = keeps("/tmp/a.png", "/tmp/b.png");
+    await redraw(said(PICS));
+    expect(all(".media-row > .bookmark-mark")).toHaveLength(1);
+    await click($(".media-row .bookmark-btn"));
+    expect(onBookmark.mock.calls.map((c) => c[1])).toEqual([false, false]);
+  });
+
+  it("adds only the missing ones to a partly kept group, which already has the mark", async () => {
+    shown = keeps("/tmp/a.png");
+    await draw(said(PICS));
+    expect(all(".media-row > .bookmark-mark")).toHaveLength(1);
+    expect($(".media-row .bookmark-btn").dataset.on).toBeUndefined();
+    await click($(".media-row .bookmark-btn"));
+    expect(onBookmark.mock.calls).toEqual([["r1", true, image("/tmp/b.png")]]);
+  });
+
+  it("is taken of one picture from its right click menu, between the reply and the thumbs", async () => {
+    await draw(said(PICS));
+    await rightClick(all(".media-row img")[1]);
+    expect(rows(".file-menu").slice(0, 4)).toEqual(["답장", "북마크에 넣기", "좋아요", "아쉬워요"]);
+    await click(all(".file-menu .ctx button")[1]);
+    expect(onBookmark.mock.calls).toEqual([["r1", true, image("/tmp/b.png")]]);
+    shown = keeps("/tmp/b.png");
+    await redraw(said(PICS));
+    await rightClick(all(".media-row img")[1]);
+    expect(rows(".file-menu")[1]).toBe("북마크에서 빼기");
+    await rightClick(all(".media-row img")[0]);
+    expect(rows(".file-menu")[1]).toBe("북마크에 넣기");
+  });
+
+  it("knows a name the message writes with escapes", async () => {
+    const written = "![a](/tmp/my%20shot.png)";
+    await draw(said(written));
+    await click($(".media-row .bookmark-btn"));
+    const sent = onBookmark.mock.lastCall![2];
+    onBookmark.mockClear();
+    // The daemon hands back the message's own spelling.
+    shown = keeps("/tmp/my%20shot.png");
+    await redraw(said(written));
+    expect($(".media-row .bookmark-btn").dataset.on).toBe("true");
+    expect(sent.path).toContain("my%20shot.png");
   });
 });
 

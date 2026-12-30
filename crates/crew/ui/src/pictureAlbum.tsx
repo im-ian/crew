@@ -19,6 +19,8 @@ const AlbumContext = createContext<Album | null>(null);
 
 /** The written spelling (`%20` still in the name) of an album shot, when it may be the file. */
 const literals = new WeakMap<Shot, string>();
+/** A shot's picture as the message writes it, which is what a bookmark keeps. */
+const sources = new WeakMap<Shot, string>();
 /** Which spelling a probe already chose, keyed by the written path. */
 const picked = new Map<string, string>();
 
@@ -116,6 +118,7 @@ function imageShot(el: HTMLElement, baseDir: string | undefined): Shot | null {
   const decoded = resolveLocalPath(raw, baseDir);
   const literal = resolveLocalPath(raw, baseDir, () => true);
   const shot: Shot = { src, alt: el.getAttribute("alt") || "", kind: "image", path: decoded ?? undefined };
+  sources.set(shot, raw);
   // The bubble probes this spelling. The viewer reads the same answer.
   if (literal && decoded && literal !== decoded && missingReason(decoded) !== "hidden") {
     literals.set(shot, literal);
@@ -207,10 +210,23 @@ function userPieces(message: ChatMessage, baseDir: string | undefined): Piece[] 
  * its web address, or its name.
  */
 export function pictureRefs(text: string, defs?: string, baseDir?: string): string[] {
-  return imagesIn(text, defs, baseDir)
-    .map(chosenShot)
-    .map((shot) => shot.path ?? (/^https?:\/\//i.test(shot.src) ? shot.src : shot.alt))
-    .filter(Boolean);
+  return imagesIn(text, defs, baseDir).map(refOf).filter(Boolean);
+}
+
+function refOf(found: Shot): string {
+  const shot = chosenShot(found);
+  return shot.path ?? (/^https?:\/\//i.test(shot.src) ? shot.src : shot.alt);
+}
+
+/** The same pictures as the message writes them, each once, for their bookmarks. */
+export function pictureSources(text: string, defs?: string, baseDir?: string): string[] {
+  return [...new Set(imagesIn(text, defs, baseDir).map((shot) => sources.get(shot)!))];
+}
+
+/** The written spelling of the picture a reply would name `ref`. */
+export function pictureSource(ref: string, text: string, defs?: string, baseDir?: string): string | undefined {
+  const found = imagesIn(text, defs, baseDir).find((shot) => refOf(shot) === ref);
+  return found && sources.get(found);
 }
 
 /**

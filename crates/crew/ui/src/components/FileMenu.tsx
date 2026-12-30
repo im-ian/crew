@@ -187,8 +187,16 @@ export function FileMenu({
     run: (act: () => void) => () => void,
   ): MenuEntry[] {
     const top: MenuEntry[] = [];
-    const reply = path ? pictureRows.get(row) : undefined;
-    if (reply) top.push({ type: "action", label: t("thread.reply"), onClick: run(() => reply(path!)) }, { type: "sep" });
+    const own = path ? pictureRows.get(row) : undefined;
+    if (own) {
+      top.push({ type: "action", label: t("thread.reply"), onClick: run(() => own.reply(path!)) });
+      const mark = own.bookmark(path!);
+      if (mark) {
+        const label = t(mark.on ? "bookmark.remove" : "bookmark.add");
+        top.push({ type: "action", label, onClick: run(mark.toggle) });
+      }
+      top.push({ type: "sep" });
+    }
     const thumbs = row.querySelectorAll<HTMLElement>(":scope > .msg-actions .rate-btn");
     thumbs.forEach((thumb) =>
       top.push({
