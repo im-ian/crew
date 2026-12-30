@@ -169,6 +169,27 @@ describe("the 피드백 tab", () => {
     expect(document.querySelector(".feedback-pane")?.textContent).toContain("아직 남긴 피드백이 없어요");
   });
 
+  const chips = () => rows().map((r) => r.querySelector(".feedback-state")?.textContent ?? null);
+
+  it("says a rule is waited for only while one may still come", async () => {
+    const [a, b, c] = store.get("impl")!.marks;
+    store.set("impl", { marks: [a, { ...b, asked: true }, c] });
+    await mount();
+    // Newest first: b, c, a.
+    expect(chips()).toEqual([null, "규칙 대기", "규칙 대기"]);
+  });
+
+  it("waits for no rule on a bot on another PC", async () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(<FeedbackPane open agent={{ ...bot, remote: "team" }} onJump={vi.fn()} />);
+    });
+    await act(async () => {});
+    expect(chips()).toEqual([null, null, null]);
+  });
+
   it("shows a line the daemon writes while the tab is open", async () => {
     vi.useFakeTimers();
     await mount();
