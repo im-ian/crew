@@ -9801,7 +9801,7 @@ fn set_bookmark(agent: &str, id: &str, mut part: Option<BookmarkPart>, on: bool)
     if let Some(BookmarkPart::Image { path }) = &mut part {
         // Kept as the message writes it, however the window spelled it.
         match row.as_ref().and_then(|r| crate::rows::picture_at(r, path)) {
-            Some(found) => *path = found.path,
+            Some((_, found)) => *path = found.path,
             None if on => anyhow::bail!("that picture is not in the message"),
             None => {}
         }
@@ -9833,20 +9833,31 @@ fn card_of(row: &ChatMessage) -> Option<(&'static str, String)> {
     }
 }
 
-/// The list line of one bookmark, or None when what it points at is gone.
-fn bookmark_item(agent: &str, mark: &crate::bookmarks::Mark, row: &ChatMessage) -> Option<BookmarkItem> {
+/// Where a bookmark stands among those of its message: the words, then the
+/// pictures as the message has them, then the card.
+type PlaceInMessage = (u8, usize);
+
+/// The list line of one bookmark and its place, or None when what it points at
+/// is gone.
+fn bookmark_item(agent: &str, mark: &crate::bookmarks::Mark, row: &ChatMessage) -> Option<(PlaceInMessage, BookmarkItem)> {
+    let mut place = (0, 0);
     let (card, preview, attached) = match &mark.part {
         None => {
             let (preview, attached) = crate::rows::bookmark_preview(row);
             (None, preview, attached)
         }
-        Some(BookmarkPart::Image { path }) => (None, String::new(), Some(crate::rows::picture_at(row, path)?)),
+        Some(BookmarkPart::Image { path }) => {
+            let (at, found) = crate::rows::picture_at(row, path)?;
+            place = (1, at);
+            (None, String::new(), Some(found))
+        }
         Some(BookmarkPart::Card) => {
+            place = (2, 0);
             let (kind, title) = card_of(row)?;
             (Some(kind), title, None)
         }
     };
-    Some(BookmarkItem {
+    Some((place, BookmarkItem {
         agent: agent.to_string(),
         id: mark.id.clone(),
         mine: row.role == Role::User,
@@ -9858,7 +9869,7 @@ fn bookmark_item(agent: &str, mark: &crate::bookmarks::Mark, row: &ChatMessage) 
         attachment: attached.as_ref().map(|a| if a.image { "image" } else { "file" }.to_string()),
         name: attached.as_ref().map(|a| a.name.clone()),
         path: attached.filter(|a| a.image).map(|a| a.path),
-    })
+    }))
 }
 
 /// Every live chat's bookmarks, newest message first. A bot put away is not listed.
@@ -9887,9 +9898,12 @@ fn bookmark_list() -> Result<Vec<BookmarkItem>, String> {
             let _ = crate::bookmarks::forget(&agent, &gone);
         }
     }
-    // The parts of one message stay in the order they were put in.
-    items.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| a.id.cmp(&b.id)).then_with(|| a.at.cmp(&b.at)));
-    Ok(items)
+    // The parts of one message go by where they stand in it, not by when they
+    // were put in: pictures sent in together arrive in any order.
+    items.sort_by(|(a_place, a), (b_place, b)| {
+        b.ts.cmp(&a.ts).then_with(|| a.id.cmp(&b.id)).then_with(|| a_place.cmp(b_place))
+    });
+    Ok(items.into_iter().map(|(_, item)| item).collect())
 }
 
 fn messages_agent(id: &str) -> anyhow::Result<Event> {
@@ -28965,6 +28979,38 @@ mod bookmark_tests {
             set_bookmark("bm-part", &id, image("/tmp/내 사진.png"), false).unwrap();
             assert_eq!(marked("bm-part"), [id.clone()]);
             remove_agent("bm-part").unwrap();
+        });
+    }
+
+    #[test]
+    fn the_parts_of_one_message_are_listed_as_it_has_them() {
+        paths::testing::with_home("bookmark-order", || {
+            fake_bot("bm-order", "");
+            let paths = ["/tmp/1.png", "/tmp/2.png", "/tmp/3.png", "/tmp/4.png"];
+            // The second is written again at the end: its first place counts.
+            let text: String = paths.iter().chain([&paths[1]]).map(|p| format!("![]({p})\n")).collect();
+            let id = say("bm-order", &format!("사진이에요\n\n{text}"));
+            let image = |path: &str| Some(BookmarkPart::Image { path: path.into() });
+            let listed = || -> Vec<Option<BookmarkPart>> { bookmark_list().unwrap().into_iter().map(|b| b.part).collect() };
+            let want: Vec<_> = std::iter::once(None).chain(paths.iter().map(|p| image(p))).collect();
+
+            for path in paths.iter().rev() {
+                set_bookmark("bm-order", &id, image(path), true).unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            set_bookmark("bm-order", &id, None, true).unwrap();
+            assert_eq!(listed(), want, "put in back to front");
+
+            for part in &want {
+                set_bookmark("bm-order", &id, part.clone(), false).unwrap();
+            }
+            std::thread::scope(|scope| {
+                for part in &want {
+                    scope.spawn(|| set_bookmark("bm-order", &id, part.clone(), true).unwrap());
+                }
+            });
+            assert_eq!(listed(), want, "put in at once");
+            remove_agent("bm-order").unwrap();
         });
     }
 

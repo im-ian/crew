@@ -158,7 +158,8 @@ pub fn clip(text: &str) -> String {
 
 /// The picture of `msg` at `path`, wherever on a line it stands: as written
 /// there, or the same with its escapes undone, as a rendered page holds it.
-pub fn picture_at(msg: &ChatMessage, path: &str) -> Option<Attached> {
+/// With it, how far into the message it first stands.
+pub fn picture_at(msg: &ChatMessage, path: &str) -> Option<(usize, Attached)> {
     let text = display_text(msg);
     let want = crate::web::percent_decode_path(path);
     text.match_indices("![").find_map(|(at, _)| {
@@ -175,7 +176,7 @@ pub fn picture_at(msg: &ChatMessage, path: &str) -> Option<Attached> {
         let line = format!("![{label}]({} {tail})", &rest[..end]).replace(" )", ")");
         let found = attachment_line(&line)?;
         let media = tail == "\"video\"" || tail == "\"audio\"";
-        (!media && crate::web::percent_decode_path(&found.path) == want).then_some(found)
+        (!media && crate::web::percent_decode_path(&found.path) == want).then_some((at, found))
     })
 }
 

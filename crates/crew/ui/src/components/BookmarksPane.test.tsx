@@ -34,6 +34,7 @@ let listFails = false;
 let cards: string[] = [];
 // The file names of the pictures bookmarked in one message of "impl".
 let shots: string[] = [];
+let thread: unknown[] = [];
 let bots: [string, string][] = [];
 let folders: [string, string[]][] = [];
 
@@ -65,6 +66,7 @@ beforeEach(() => {
   asked = [];
   marks = { impl: ["m1"], rev: ["r1", "r2"] };
   listFails = false;
+  thread = [];
   cards = [];
   shots = [];
   bots = [["impl", "구현"], ["rev", "리뷰어"]];
@@ -99,9 +101,9 @@ beforeEach(() => {
             items: ids.map((id) => `agent:${id}`),
           }));
         case "get_messages":
-          return [];
+          return thread;
         case "get_messages_page":
-          return { messages: [], start: 0, total: 0 };
+          return { messages: thread, start: 0, total: thread.length };
         case "get_read_marks":
           return {};
         case "list_archived_groups":
@@ -288,6 +290,33 @@ describe("the bookmark list", () => {
     await press(all(".bm-shot")[1]);
     expect(document.querySelector(".bm-pane")).toBeNull();
   });
+
+  it("goes from each picture of a line to that picture", async () => {
+    shots = ["a.png", "b.png"];
+    // Words between them, so each is drawn apart from the other.
+    const text = "![](/shots/a.png)\n\n그리고\n\n![](/shots/b.png)";
+    thread = [{ id: "p1", role: "assistant", from: "impl", text, ts: NOW }];
+    await start();
+    // Kept as each flash goes on: a busy machine can poll after it is gone.
+    const flashed: string[] = [];
+    const seen = new MutationObserver((changes) => {
+      for (const { target } of changes) {
+        const cell = target as HTMLElement;
+        if (cell.dataset.shot && cell.classList.contains("flash")) flashed.push(JSON.parse(cell.dataset.shot)[0]);
+      }
+    });
+    seen.observe(document.body, { subtree: true, attributeFilter: ["class"] });
+    for (const at of [1, 0]) {
+      flashed.length = 0;
+      await open();
+      await press(all(".bm-shot")[at]);
+      await vi.waitFor(() => expect(flashed).not.toEqual([]), { timeout: 10_000, interval: 20 });
+      expect([...new Set(flashed)]).toEqual([`/shots/${shots[at]}`]);
+      // The first jump's clock would cut the next one on this message short.
+      await vi.waitFor(() => expect(document.querySelector("[data-shot].flash")).toBeNull(), { timeout: 10_000 });
+    }
+    seen.disconnect();
+  }, 30_000);
 
   it("follows a change made in another window", async () => {
     marks = { impl: ["m1"] };
