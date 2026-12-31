@@ -122,6 +122,20 @@ struct OutJob {
     /// as progress, after it, and must not open a second row.
     #[serde(default)]
     sealed: Vec<String>,
+    /// The work `asker` asked this for, when it is another bot's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part_of: Option<TurnOrigin>,
+    /// When it asked, in Unix milliseconds.
+    #[serde(default)]
+    asked_at: u64,
+}
+
+impl OutJob {
+    /// The turn it stands for on the other PC. None when the user wrote.
+    fn origin(&self) -> Option<TurnOrigin> {
+        let asked = TurnOrigin::asked_by(self.asker.as_deref()?, self.part_of.clone());
+        Some(TurnOrigin { asked_at: self.asked_at, ..asked })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1120,6 +1134,16 @@ pub fn tell(
     to: &str,
     text: &str,
 ) -> anyhow::Result<String> {
+    tell_for(asker, None, to, text)
+}
+
+/// `tell`, asked for `part_of`, another bot's work that `asker` is on.
+pub fn tell_for(
+    asker: Option<&str>,
+    part_of: Option<TurnOrigin>,
+    to: &str,
+    text: &str,
+) -> anyhow::Result<String> {
     let Some((alias, account)) = resolve(to) else {
         bail!("unknown agent {to}");
     };
@@ -1146,6 +1170,8 @@ pub fn tell(
         asker: asker.map(str::to_string),
         row: None,
         sealed: Vec::new(),
+        part_of,
+        asked_at: crate::daemon::now_ms_u64(),
     };
     {
         let mut st = state().lock().expect("remote state");
@@ -1408,6 +1434,14 @@ pub fn asked_out() -> Vec<(String, String)> {
         .collect()
 }
 
+/// `asked_out`, as the turns those tells stand for.
+pub fn asked_out_origins() -> Vec<(String, TurnOrigin)> {
+    let Ok(st) = state().lock() else {
+        return Vec::new();
+    };
+    st.jobs.out.iter().filter_map(|j| Some((remote_id(&j.alias, &j.to), j.origin()?))).collect()
+}
+
 fn finish_out(id: &str, ok: bool, error: &str) {
     let job = {
         let Ok(mut st) = state().lock() else {
@@ -1428,8 +1462,8 @@ fn finish_out(id: &str, ok: bool, error: &str) {
             crate::daemon::remote_reply(chat, &rid, &text);
         }
     }
-    if let Some(asker) = &job.asker {
-        crate::daemon::remote_wake(asker, &rid);
+    if let Some((asker, origin)) = job.asker.as_ref().zip(job.origin()) {
+        crate::daemon::remote_wake(asker, &rid, &origin);
     }
     crate::daemon::sync_waiting();
 }
@@ -1666,9 +1700,10 @@ pub fn hold_local_tell(
         }
         // The owner talking to it, or a routine, is not a teammate's job. A
         // turn that goes on with work a teammate asked for is.
-        let theirs = origin
-            .as_ref()
-            .is_some_and(|o| o.reply_agent.as_deref() == Some(o.from.as_str()) && split_id(&o.from).is_some());
+        let theirs = origin.as_ref().is_some_and(|o| {
+            let asker = o.reply_agent.as_deref().filter(|asker| o.goes_on || *asker == o.from);
+            asker.is_some_and(|asker| split_id(asker).is_some())
+        });
         if !theirs && current_in(&mut st, rep, origin.as_ref()).is_none() {
             return false;
         }
@@ -1940,6 +1975,17 @@ fn current_in(st: &mut State, bot: &str, origin: Option<&TurnOrigin>) -> Option<
     let origin = origin?;
     let from = origin.from.as_str();
     let at = match split_id(from) {
+        // Someone it asked for a teammate's job answered: that very job.
+        _ if origin.goes_on => {
+            let (alias, account) = split_id(origin.reply_agent.as_deref()?)?;
+            let mine = |state| {
+                st.jobs
+                    .inbound
+                    .iter()
+                    .position(|j| j.bot == bot && j.alias == alias && j.from == account && j.state == state)
+            };
+            mine(InState::Running).or_else(|| mine(InState::Waiting))
+        }
         // A tell from a teammate names them as the one to answer. The wake
         // with a teammate's answer to a tell of ours does not: that turn is
         // not their job, even when they also asked us something. Nor is a
@@ -2047,8 +2093,10 @@ pub fn on_local_tell(bot: &str, origin: Option<&TurnOrigin>) {
     }
 }
 
-/// `bot`'s turn is over. Its job ends, unless it is waiting on a local bot.
-pub fn turn_over(bot: &str, origin: Option<&TurnOrigin>) {
+/// `bot`'s turn is over. Its job ends, unless it is waiting on a local bot:
+/// one it told in this turn, or (`waits`) one it asked for the job and that has
+/// not answered yet.
+pub fn turn_over(bot: &str, origin: Option<&TurnOrigin>, waits: bool) {
     // Decided under the lock, sent after it: `send` takes the lock too.
     let frame = {
         let Ok(mut st) = state().lock() else {
@@ -2058,7 +2106,7 @@ pub fn turn_over(bot: &str, origin: Option<&TurnOrigin>) {
             return;
         };
         let job = &mut st.jobs.inbound[at];
-        let frame = if job.told {
+        let frame = if job.told || waits {
             job.told = false;
             job.state = InState::Waiting;
             let frame = (
@@ -3002,6 +3050,8 @@ mod tests {
             asker: asker.map(str::to_string),
             row: None,
             sealed: Vec::new(),
+            part_of: None,
+            asked_at: 0,
         };
         {
             let out = &mut state().lock().unwrap().jobs.out;
@@ -3338,7 +3388,11 @@ mod tests {
             wake_spent: true,
             ..TurnOrigin::default()
         };
-        assert!(hold_local_tell(rep, "latehand-helper", "봐줘", Some(theirs), &[]));
+        assert!(hold_local_tell(rep, "latehand-helper", "봐줘", Some(theirs.clone()), &[]));
+        // The answer of a bot it asked for that work goes on with it.
+        let goes_on = TurnOrigin::asked_by(rep, Some(theirs.clone())).answered_by("latehand-helper");
+        assert!(goes_on.goes_on && !goes_on.wake_spent);
+        assert!(hold_local_tell(rep, "latehand-other", "봐줘", Some(goes_on), &[]));
         assert!(!hold_local_tell(rep, "latehand-helper", "봐줘", Some(TurnOrigin::user()), &[]));
         drop_test_link(alias);
     }

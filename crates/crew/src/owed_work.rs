@@ -123,7 +123,8 @@ fn with<R>(bot: &str, f: impl FnOnce(&mut Work) -> R) -> Option<R> {
 fn same_asker(a: Option<&TurnOrigin>, b: Option<&TurnOrigin>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(a), Some(b)) => a.from == b.from && a.reply_agent == b.reply_agent,
+        // The bot it is for. `from` may be one that only answered it.
+        (Some(a), Some(b)) => a.reply_agent == b.reply_agent && (a.reply_agent.is_some() || a.from == b.from),
         _ => false,
     }
 }
@@ -327,8 +328,7 @@ pub fn halted(bot: &str, by_user: bool) -> bool {
 pub fn told(bot: &str, to: &str) {
     with(bot, |work| {
         for task in work.tasks.iter_mut().filter(|t| t.over()) {
-            let asker = task.turn.asker.as_ref();
-            if asker.is_some_and(|a| a.from == to || a.reply_agent.as_deref() == Some(to)) {
+            if task.asker() == Some(to) {
                 task.quiet = true;
             }
         }
@@ -367,8 +367,7 @@ pub fn forget(bot: &str) {
 pub fn forget_asker(asker: &str) {
     if let Ok(mut map) = works().lock() {
         for task in map.values_mut().flat_map(|w| w.tasks.iter_mut()) {
-            let of = task.turn.asker.as_ref();
-            if of.is_some_and(|o| o.from == asker || o.reply_agent.as_deref() == Some(asker)) {
+            if task.asker() == Some(asker) {
                 task.turn.asker = None;
                 task.quiet = true;
             }
@@ -462,6 +461,19 @@ pub fn running_for(bot: &str, peer: &str) -> Option<Vec<String>> {
         )
     })
     .flatten()
+}
+
+/// Each bot with work a bot asked for that still runs, or whose result is still
+/// to be reported, and the turn it was started in.
+pub fn all_asked() -> Vec<(String, TurnOrigin)> {
+    let Ok(map) = works().lock() else {
+        return Vec::new();
+    };
+    map.iter()
+        .flat_map(|(bot, work)| work.tasks.iter().map(move |task| (bot, task)))
+        .filter(|(_, task)| !task.over() || !task.quiet)
+        .filter_map(|(bot, task)| Some((bot.clone(), task.turn.asker.clone().filter(|o| o.reply_agent.is_some())?)))
+        .collect()
 }
 
 /// Who asked for what `bot` runs in the background: `Some(None)` when that is
