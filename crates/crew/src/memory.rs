@@ -176,6 +176,28 @@ fn write_path_unlocked(path: &Path, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Past this many characters a bot is asked to make its memory shorter. All
+/// of it is in its context, so a long one crowds out the work.
+const LONG: usize = 10_000;
+
+/// What a bot hears after it saved a memory of `text`, when that is long. The
+/// save stands, and nothing is cut.
+pub fn long_notice(text: &str) -> Option<String> {
+    let chars = text.chars().count();
+    if chars <= LONG {
+        return None;
+    }
+    let digits = chars.to_string();
+    let grouped: String = digits
+        .chars()
+        .enumerate()
+        .flat_map(|(at, digit)| (at > 0 && (digits.len() - at) % 3 == 0).then_some(',').into_iter().chain([digit]))
+        .collect();
+    Some(format!(
+        "Saved. Your memory is now {grouped} characters, and all of it is in your context in every new session and after every compact. Move progress notes to a file, keep only its path, and drop finished work: `crew memory show`, then `crew memory set`."
+    ))
+}
+
 pub fn append(agent_id: &str, text: &str) -> anyhow::Result<()> {
     append_path(&paths::memory_path(agent_id), text)
 }
@@ -246,6 +268,16 @@ fn ensure_parent(path: &Path) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_long_memory_is_spoken_of() {
+        // Characters, not bytes: a Korean one is three.
+        assert!(super::long_notice(&"가".repeat(super::LONG)).is_none());
+        let notice = super::long_notice(&"가".repeat(super::LONG + 1)).unwrap();
+        assert!(notice.starts_with("Saved. Your memory is now 10,001 characters,"), "{notice}");
+        let notice = super::long_notice(&"a".repeat(1_234_567)).unwrap();
+        assert!(notice.contains(" 1,234,567 characters"), "{notice}");
+    }
+
     use super::*;
     use crate::paths::testing::with_home;
 
