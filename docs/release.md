@@ -19,7 +19,7 @@ environment `release`에 아래 여섯 개가 **모두** 있어야 태그 릴리
 
 1. 인증서를 이 작업만의 임시 키체인에 넣어요. 작업이 끝나면(실패해도) 지워요.
 2. Tauri가 앱을 hardened runtime으로 서명하고, 공증을 받아 staple한 뒤, 그 앱으로 DMG와 업데이터 아카이브를 만들어요. 앱 안의 Mach-O는 `Contents/MacOS/crew` 하나예요. 데몬도 같은 바이너리(`crew daemon`)라 같이 서명돼요. entitlements는 쓰지 않아요.
-3. DMG를 서명하고 공증·staple해요.
+3. DMG를 서명하고 공증·staple해요(`scripts/notarize-dmg.sh`). 공증이 `Accepted`인데 staple이 티켓을 아직 못 찾으면(Error 65) staple만 여섯 번까지, 모두 7분 30초를 기다리며 다시 해요.
 4. 앱, DMG, 업데이터 아카이브 속 앱을 다시 확인해요. Developer ID 서명, hardened runtime, 번들 안 모든 Mach-O의 서명, staple, Gatekeeper(`spctl`)를 봐요. 하나라도 틀리면 Release에 올리지 않아요.
 5. Release 안내에서 "서명 안 됨, `xattr`" 문구를 빼요. 업데이터 서명과 `latest.json` 확인은 서명 여부와 상관없이 그대로 해요.
 

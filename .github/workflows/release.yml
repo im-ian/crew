@@ -264,10 +264,8 @@ jobs:
           if ! codesign --verify "$dmg" 2>/dev/null; then
             codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp --keychain "$CREW_SIGNING_KEYCHAIN" "$dmg"
           fi
-          xcrun notarytool submit "$dmg" \
-            --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" \
-            --wait --timeout 30m
-          xcrun stapler staple "$dmg"
+          # Staples again when the ticket is late; a turned-down image fails.
+          bash scripts/notarize-dmg.sh "$dmg"
           xcrun stapler validate "$dmg"
           spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
 
