@@ -95,22 +95,9 @@ pub fn dispatch(name: &str, args: Value) -> Option<Result<Value, String>> {
             let message_id: String = arg(&args, "messageId")?;
             ok(crate::desktop::send_held_now(agent, message_id)?)
         }
-        "login_start" => {
+        "login_retry" => {
             let agent: String = arg(&args, "agent")?;
-            ok(crate::desktop::login_start(agent)?)
-        }
-        "login_input" => {
-            let agent: String = arg(&args, "agent")?;
-            let data: String = arg(&args, "data")?;
-            ok(crate::desktop::login_input(agent, data)?)
-        }
-        "login_cancel" => {
-            let agent: String = arg(&args, "agent")?;
-            ok(crate::desktop::login_cancel(agent)?)
-        }
-        "login_screen" => {
-            let agent: String = arg(&args, "agent")?;
-            ok(crate::desktop::login_screen(agent)?)
+            ok(crate::desktop::login_retry(agent)?)
         }
         "snooze_choice" => {
             let agent: String = arg(&args, "agent")?;
@@ -774,10 +761,7 @@ pub const NAMES: &[&str] = &[
     "answer_choice",
     "undo_answer",
     "send_held_now",
-    "login_start",
-    "login_input",
-    "login_cancel",
-    "login_screen",
+    "login_retry",
     "snooze_choice",
     "hand_off_choice",
     "secret_answer",

@@ -746,21 +746,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ask_user: bool,
     },
-    /// Run the login of `agent`'s CLI in a pty. One already running stays.
-    LoginStart {
-        agent: String,
-    },
-    /// Keys typed into that login.
-    LoginInput {
-        agent: String,
-        data: String,
-    },
-    /// Stop that login.
-    LoginCancel {
-        agent: String,
-    },
-    /// What that login shows now (`Event::LoginScreen`).
-    LoginScreen {
+    /// The user signed `agent`'s CLI in: see whether it is, and send what
+    /// waited (`login::retry`).
+    LoginRetry {
         agent: String,
     },
     /// Send an answer still held now, without waiting out the hold.
@@ -1085,15 +1073,10 @@ pub enum Event {
     Bookmarks {
         items: Vec<BookmarkItem>,
     },
-    /// A login's screen as text, and how it stands: running, done, failed,
-    /// cancelled, or none before one ran. Never stored. `step` is where a
-    /// running one is (`login::Screen`), empty from an older daemon.
-    LoginScreen {
-        cli: String,
-        text: String,
-        state: String,
-        #[serde(default)]
-        step: String,
+    /// What `Request::LoginRetry` came to. `signed_out`: the CLI says it
+    /// still is, and nothing was sent.
+    LoginRetried {
+        signed_out: bool,
     },
     /// `messages` are the chat's rows from index `start` of `total`. `rev`
     /// names the rows as they are now; `unchanged` says they are the ones

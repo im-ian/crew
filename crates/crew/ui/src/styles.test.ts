@@ -426,7 +426,7 @@ describe("styles.css", () => {
     expect(source).toMatch(/\[contenteditable="true"\][\s\S]*user-select: text;/);
     expect(source).toMatch(/\.choice-title,\s*\.choice-card-title,\s*\.md:not\(\.bubble\)/);
     expect(source).toMatch(/\.file-src,\s*\.file-view :is\(\.file-name, \.file-dir\)/);
-    expect(source).toMatch(/\.field-error,\s*\.login-error,\s*\.mobile-error/);
+    expect(source).toMatch(/\.field-error,\s*\.mobile-error/);
     expect(source).toMatch(/\.tool-args,\s*\.tool-row-summary/);
     expect(source).toMatch(
       /\.attach-error-lines,\s*\.update-banner-error,\s*\.apply-note\.is-error,\s*\.vault-error,\s*\.secret-error,\s*\.ng-error,\s*\.pair-error,\s*\.plan-usage-error,\s*\.remote-card-error,\s*\.secret-use-cmd,\s*\.cmd-pill/,

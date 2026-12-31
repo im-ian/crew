@@ -1362,13 +1362,16 @@ pub(crate) fn retry_lost_session(id: &str, flight: headless::InFlight) {
     send_again_on_new_session(id, flight, "could not open its last session");
 }
 
-/// `agent`'s CLI and the command that runs it, for its login.
-fn login_cli(agent: &str) -> anyhow::Result<(String, String)> {
-    let cfg = agent_config(agent).ok_or_else(|| unknown_agent(agent))?;
-    Ok((cfg.binary_name(), login_cmd(&cfg)))
+/// The user signed in the CLI of `agent`, whose line they pressed.
+fn login_retry(agent: &str) -> Event {
+    let Some(cfg) = agent_config(agent) else {
+        return Event::Error { message: unknown_agent(agent).to_string() };
+    };
+    let retried = crate::login::retry(agent, &cfg.binary_name(), &login_cmd(&cfg));
+    Event::LoginRetried { signed_out: retried == crate::login::Retry::SignedOut }
 }
 
-/// The bot's own command for its CLI: what its login and status run.
+/// The bot's own command for its CLI: what its status runs.
 pub(crate) fn login_cmd(cfg: &AgentConfig) -> String {
     let program = cfg.binary_name();
     cfg.cmd
@@ -8406,10 +8409,7 @@ fn authorize(caller: &crate::caller::Caller, req: Request) -> Result<Request, St
             | Request::Approve { .. }
             | Request::SnoozeChoice { .. }
             | Request::HandOffChoice { .. }
-            | Request::LoginStart { .. }
-            | Request::LoginInput { .. }
-            | Request::LoginCancel { .. }
-            | Request::LoginScreen { .. }
+            | Request::LoginRetry { .. }
             | Request::SendHeldNow { .. }
             | Request::UndoAnswer { .. }
             | Request::AnswerChoice { .. }
@@ -8624,6 +8624,15 @@ async fn handle_client(
                 };
                 if matches!(req, Request::Subscribe) {
                     subscribed = true;
+                }
+                if let Request::LoginRetry { agent } = req {
+                    // It asks the CLI, which can take seconds: off the
+                    // runtime's threads.
+                    let ev = tokio::task::spawn_blocking(move || login_retry(&agent))
+                        .await
+                        .unwrap_or_else(|err| Event::Error { message: format!("login: {err}") });
+                    write_event(&mut write, &ev).await?;
+                    continue;
                 }
                 if let Request::SecretRun { agent, tool, args, cwd, with, user } = req {
                     let mut call = SecretCall::default();
@@ -9221,36 +9230,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
                 message: err.to_string(),
             }],
         },
-        Request::LoginStart { agent } => match login_cli(&agent) {
-            Ok((program, cmd0)) => match crate::login::start(&agent, &program, &cmd0) {
-                Ok(()) => vec![Event::Ok],
-                Err(err) => vec![Event::Error { message: format!("{err:#}") }],
-            },
-            Err(err) => vec![Event::Error { message: err.to_string() }],
-        },
-        Request::LoginInput { agent, data } => {
-            match login_cli(&agent).and_then(|(program, _)| crate::login::input(&program, &data)) {
-                Ok(()) => vec![Event::Ok],
-                Err(err) => vec![Event::Error { message: err.to_string() }],
-            }
-        }
-        Request::LoginCancel { agent } => match login_cli(&agent) {
-            Ok((program, _)) => {
-                crate::login::cancel(&program);
-                vec![Event::Ok]
-            }
-            Err(err) => vec![Event::Error { message: err.to_string() }],
-        },
-        Request::LoginScreen { agent } => match login_cli(&agent) {
-            Ok((program, _)) => {
-                let (text, state, step) = match crate::login::screen(&program) {
-                    Some(now) => (now.text, format!("{:?}", now.state).to_lowercase(), now.step),
-                    None => (String::new(), "none".into(), ""),
-                };
-                vec![Event::LoginScreen { cli: program, text, state, step: step.into() }]
-            }
-            Err(err) => vec![Event::Error { message: err.to_string() }],
-        },
+        Request::LoginRetry { agent } => vec![login_retry(&agent)],
         Request::SendHeldNow { agent, message_id } => match send_held_now(&agent, &message_id) {
             Ok(()) => vec![Event::Ok],
             Err(err) => vec![Event::Error {
@@ -13157,7 +13137,7 @@ mod daemon_tests {
             assert!(authorize(caller, put()).is_err(), "{caller:?}");
             assert!(authorize(caller, Request::Approve { agent: "bot-a".into(), allow: true, always: true }).is_err());
             assert!(authorize(caller, Request::RemoteSet { alias: "x".into(), trusted: Some(vec![]), blocked: None }).is_err());
-            assert!(authorize(caller, Request::LoginScreen { agent: "bot-b".into() }).is_err());
+            assert!(authorize(caller, Request::LoginRetry { agent: "bot-b".into() }).is_err());
             assert!(authorize(caller, Request::Input { agent: "bot-b".into(), data: "y".into() }).is_err());
             assert!(authorize(caller, Request::SecretCheck { text: "guess".into() }).is_err());
             assert!(matches!(authorize(caller, Request::List), Ok(Request::List)));
@@ -18060,7 +18040,7 @@ fi"#,
             });
             let rows = crate::transcript::messages(&bot);
             let line = rows.iter().find(|m| m.kind == Some(crate::protocol::MessageKind::Login)).unwrap().clone();
-            assert_eq!(line.text, "Claude 로그인이 필요해요.");
+            assert_eq!(line.text, "Claude 로그인이 필요해요. 터미널에서 `claude auth login`으로 로그인해 주세요.");
             assert!(
                 !rows.iter().any(|m| m.role == Role::Assistant || m.text.contains("Failed to authenticate")),
                 "the CLI's error was shown: {:?}",
@@ -18099,7 +18079,7 @@ fi"#,
             let rows = crate::transcript::messages(&bot);
             let folded = rows.iter().find(|m| m.id == line.id).unwrap();
             assert_eq!(folded.kind, Some(crate::protocol::MessageKind::LoginDone));
-            assert_eq!(folded.text, "Claude에 다시 로그인했어요.");
+            assert_eq!(folded.text, "Claude 로그인을 확인했어요.");
             assert!(!crate::login::needed("claude"));
             let sent = fs::read_to_string(paths::home_dir().join("prompt")).unwrap();
             assert!(sent.contains("하나") && sent.find("하나") < sent.find("둘"), "{sent}");
@@ -18329,6 +18309,59 @@ fi"#,
             eventually(Duration::from_secs(10), "the turn never ran", || said_done(&bot));
             eventually(Duration::from_secs(5), "the line stayed", || login_rows(&bot) == 0);
             wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    fn press_retry(bot: &str) -> bool {
+        match login_retry(bot) {
+            Event::LoginRetried { signed_out } => signed_out,
+            other => panic!("no answer to the button: {other:?}"),
+        }
+    }
+
+    /// The button on the line: signed out it changes nothing, and once the
+    /// user signed in the message that waited goes.
+    #[test]
+    fn the_retry_button_sends_what_waited_once_the_cli_is_signed_in() {
+        paths::testing::with_home("login-button", || {
+            let _login = LoginReset::new();
+            let bot = refusing_bot("button", 1, SAYS_OUT);
+            says_signed_in(false);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the login line never came", || login_rows(&bot) == 1);
+            wait_idle(&bot);
+            assert!(press_retry(&bot), "it is signed out");
+            assert_eq!((turns_run(), login_rows(&bot)), (1, 1), "a press while signed out did something");
+            assert!(crate::login::needed("claude"));
+            says_signed_in(true);
+            assert!(!press_retry(&bot));
+            eventually(Duration::from_secs(10), "what waited never went", || said_done(&bot));
+            wait_idle(&bot);
+            assert_eq!((turns_run(), login_rows(&bot)), (2, 0));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// A token the server refused: a press sends the message once, whatever
+    /// the status says, and another refusal asks for the login again.
+    #[test]
+    fn the_retry_button_sends_once_to_a_server_that_refused() {
+        paths::testing::with_home("login-button-no", || {
+            let _login = LoginReset::new();
+            let bot = refusing_bot("button-no", 99, SAYS_REVOKED);
+            says_signed_in(true);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the login line never came", || login_rows(&bot) == 1);
+            wait_idle(&bot);
+            assert_eq!(turns_run(), 2);
+            assert!(!press_retry(&bot));
+            eventually(Duration::from_secs(10), "it was not tried", || turns_run() == 3);
+            eventually(Duration::from_secs(10), "it does not ask again", || login_rows(&bot) == 1);
+            wait_idle(&bot);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(turns_run(), 3, "one press sent it more than once");
+            assert!(crate::login::needed("claude"));
             remove_agent(&bot).unwrap();
         });
     }

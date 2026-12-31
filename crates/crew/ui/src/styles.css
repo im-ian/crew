@@ -14944,64 +14944,44 @@ textarea.answer-long {
 .choice-status-btn.is-primary { background: var(--working); color: var(--on-ink); }
 .choice-status-btn.is-primary:hover:not(:disabled) { background: var(--working); filter: brightness(1.08); }
 
-/* Crew's line that a bot's CLI needs a login, and the login it runs. */
+/* Crew's line that a bot's CLI needs a login: the command to run in a
+   terminal, and the button to press after it. */
 .login-line {
   display: inline-flex;
   align-items: center;
   gap: var(--space-8);
   flex-wrap: wrap;
   justify-content: center;
+  word-break: keep-all;
+  text-wrap: balance;
 }
 .login-line.is-done { opacity: 0.8; }
-/* A phone keeps the sheet's full width. */
-@media (min-width: 641px) { .dialog.login-dialog { width: min(640px, calc(100% - 40px)); } }
-.login-hint {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-6);
-  margin: var(--space-8) 0 0;
-  color: var(--muted);
-  font-size: var(--text-lg);
-  line-height: 1.45;
-}
-.login-hint svg { flex: none; margin-top: var(--space-2); }
-.login-hint.is-done svg { color: var(--idle); }
-.login-hint.is-failed svg { color: var(--blocked); }
-/* One height whether the CLI has drawn yet or not, so the dialog stays put. */
-.login-screen {
-  height: clamp(150px, 32vh, 280px);
-  margin: var(--space-16) 0 0;
-  overflow: auto;
-  padding: var(--space-12) var(--space-14);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
-  font-family: var(--mono);
-  font-size: var(--text-sm);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.login-screen.is-empty {
-  display: flex;
+.login-cmd-run { white-space: nowrap; }
+.login-cmd {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: var(--space-8);
-  color: var(--muted);
-  font-family: inherit;
-  font-size: var(--text-md);
+  gap: var(--space-4);
+  padding: 0 var(--space-6);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+  font: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
 }
-.login-screen a { color: var(--link); text-decoration: underline; }
-.login-error { margin: var(--space-8) 0 0; color: var(--blocked); font-size: var(--text-md); overflow-wrap: anywhere; }
-.login-type { margin-top: var(--space-16); }
-.login-row { display: flex; gap: var(--space-8); }
-.login-row .textin { flex: 1; min-width: 0; }
-.login-row .ghost { flex: none; }
-.login-keys { display: flex; gap: var(--space-6); }
-.login-dialog :is(.ghost, .textin):disabled { opacity: 0.5; cursor: default; }
-.login-open { display: inline-flex; align-items: center; gap: var(--space-6); }
-@media (max-width: 640px), (pointer: coarse) {
-  .login-keys .ghost.sm { min-width: 44px; height: 44px; justify-content: center; }
+.login-cmd code { font-family: var(--mono); font-size: 0.95em; white-space: nowrap; }
+.login-cmd svg { flex: none; color: var(--muted); }
+.login-cmd:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.login-cmd.is-done svg { color: var(--idle); }
+/* Under the line, on a row of its own. Always there, for a screen reader to
+   hear what comes into it. */
+.login-line-note { flex-basis: 100%; }
+.login-line-note:empty { display: none; }
+@media (pointer: coarse) {
+  .login-cmd::after { content: ""; position: absolute; inset: -10px 0; }
+  .login-line-go.sm { height: 40px; }
 }
 
 /* Crew's "which account" card (AccountCard): the card's width, a head with
@@ -15517,10 +15497,8 @@ html.is-away .wait-chip.is-leaving {
   .img-preview-name,
   .tool-args,
   .tool-row-summary,
-  .login-screen,
   .conn-banner-detail,
   .field-error,
-  .login-error,
   .mobile-error,
   .mobile-code,
   .set-note.is-error,
@@ -15553,10 +15531,8 @@ html.is-away .wait-chip.is-leaving {
   .img-preview-name,
   .tool-args,
   .tool-row-summary,
-  .login-screen,
   .conn-banner-detail,
   .field-error,
-  .login-error,
   .mobile-error,
   .mobile-code,
   .set-note.is-error,
