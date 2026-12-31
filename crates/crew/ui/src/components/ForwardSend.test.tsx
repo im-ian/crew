@@ -80,6 +80,8 @@ beforeEach(() => {
         case "send_message":
           sent.push({ to: a.to ?? a.agent, text: a.text });
           return null;
+        case "save_upload":
+          return "/tmp/note.txt";
         case "edit_queued":
           edited.push(a.text);
           return null;
@@ -175,6 +177,81 @@ describe("forwarding a message to another bot", () => {
     await press(chips()[1].querySelector("button")!);
     expect(chips()).toHaveLength(1);
   }, 20_000);
+
+  it("sends two forwarded messages one after the other", async () => {
+    chats.pm.push(say("p2", "pm", "원인은 아직 몰라요."));
+    await start();
+    await forwardTo("설계자");
+    await openChat("PM");
+    await press($('[data-msg-id="p2"] .forward-btn'));
+    await press(row("설계자"));
+    await send();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text.match(/\[crew forward:p\d/g)).toEqual(["[crew forward:p1", "[crew forward:p2"]);
+  }, 20_000);
+
+  it("keeps the quote and the attachment already on that bot's draft", async () => {
+    chats.arch = [say("a1", "arch", "시안을 볼게요.")];
+    await start();
+    await openChat("설계자");
+    await press($('[data-msg-id="a1"] .reply-btn'));
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: { files: [new File(["x"], "note.txt", { type: "text/plain" })], getData: () => "" },
+    });
+    await act(async () => void box().dispatchEvent(paste));
+    await settle();
+    const draft = () => $(".composer").textContent!;
+    expect(draft()).toContain("시안을 볼게요.");
+    expect(draft()).toContain("TXTnote");
+    await openChat("PM");
+    await forwardTo("설계자");
+    expect(chips()).toHaveLength(1);
+    expect(draft()).toContain("시안을 볼게요.");
+    expect(draft()).toContain("TXTnote");
+    await openChat("PM");
+    await openChat("설계자");
+    expect(chips()).toHaveLength(1);
+    await send();
+    expect(sent[0].text).toContain("[crew forward:p1 ");
+    expect(sent[0].text).toContain("[crew reply:a1 ");
+    expect(sent[0].text).toContain("/tmp/note.txt");
+  }, 20_000);
+
+  it("offers no forwarding on a question card or a secret card", async () => {
+    const card = (id: string, more: object) => say(id, "pm", "", more);
+    chats.pm = [
+      card("c1", {
+        choice: {
+          id: "ask-1",
+          state: "pending",
+          title: "다음 단계 고르기",
+          questions: [{ question: "무엇을 할까요?", options: [{ id: "A", label: "머지" }] }],
+        },
+      }),
+      card("s1", {
+        secret: {
+          id: "sec-1",
+          fields: [{ name: "API_KEY", domains: ["api.example.com"] }],
+          scope: "bot",
+          storage: "memory",
+          keychain: false,
+          state: "saved",
+        },
+      }),
+    ];
+    await start();
+    for (const id of ["c1", "s1"]) {
+      const message = $(`[data-msg-id="${id}"]`);
+      expect(message).toBeTruthy();
+      expect(all(`[data-msg-id="${id}"] .forward-btn`)).toHaveLength(0);
+      await act(async () => {
+        const at = message.querySelector(".ask-card, .secret-card") ?? message;
+        at.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      });
+      expect(document.querySelector(".bubble-menu")?.textContent ?? "").not.toContain("다른 봇에게 전달");
+    }
+  });
 
   it("has no button on the reply the bot is still writing", async () => {
     status = { pm: "working" };

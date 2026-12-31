@@ -102,3 +102,22 @@ pub fn of(chat: &str) -> Vec<Forwarded> {
     out.sort_by_key(|f| f.ts);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forward_counts_only_while_its_line_has_gone_out() {
+        crate::paths::testing::with_home("forwards-sent", || {
+            let text = "[crew forward:p1 chat:fw-from from:fw-from at:1]\n처음 글\n[/crew forward]";
+            let row = crate::transcript::push_user("fw-to", "user", text);
+            crate::transcript::set_queued("fw-to", &row.id, true);
+            assert!(of("fw-from").is_empty(), "a waiting line has not gone out");
+            crate::transcript::set_queued("fw-to", &row.id, false);
+            assert_eq!(of("fw-from").len(), 1);
+            crate::transcript::remove_row("fw-to", &row.id);
+            assert!(of("fw-from").is_empty(), "a cancelled line says nothing");
+        });
+    }
+}
