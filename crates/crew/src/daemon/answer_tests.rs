@@ -411,10 +411,12 @@ fn a_stop_passed_down_does_not_set_the_middle_going_again() {
                 }
             };
             answers(&c, "c 멈췄어요");
+            // One reply to each prompt a gets: it has answered the first.
+            let answered = std::cell::Cell::new(1);
             eventually(SOON, "a did not hear both stopped", || {
-                if agent_busy(&a).unwrap() && prompts_of(&a).len() > assistant_texts(&a).len() {
-                    print(&a, &reply(&format!("네 {}", prompts_of(&a).len())));
-                    std::thread::sleep(Duration::from_millis(100));
+                if prompts_of(&a).len() > answered.get() {
+                    answered.set(answered.get() + 1);
+                    print(&a, &reply(&format!("네 {}", answered.get())));
                 }
                 heard(&a, "c 멈췄어요") == 1 && !agent_busy(&a).unwrap()
             });
@@ -480,9 +482,11 @@ fn work_the_user_stopped_is_not_set_going_by_a_lost_answer() {
                 };
                 let rows = || crate::transcript::messages(&b).iter().filter(|m| m.text.contains(line)).count();
                 eventually(SOON, "b's chat does not say so", || rows() == 1);
+                // The line shows a moment before c's turn is over, and until
+                // then a waits, and a restart would send that turn on.
+                eventually(SOON, "c's turn never ended", || load_waits(&c).turn.is_none() && !waits(&a, &b));
                 std::thread::sleep(Duration::from_millis(500));
                 assert_eq!(prompts_of(&b).len(), 1, "{how}, in turn {in_turn}: b was started again");
-                assert!(!waits(&a, &b), "{how}: a waits on what was stopped");
                 if how == "answered" {
                     // It is not lost with a restart, and starts nothing then.
                     restart(&[&a, &b, &c]);
