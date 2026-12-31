@@ -3053,6 +3053,37 @@ function BotChipsLine({
 const foldedCards = new Map<string, boolean>();
 
 /**
+ * The line under a folded card while its answer waits: outside the fold, so
+ * it and its button can be read and pressed. It slides shut once the answer
+ * goes, keeping what it said until it is gone.
+ */
+function FoldTail({ show, children }: { show: boolean; children: ReactNode }) {
+  const said = useRef(children);
+  if (show) said.current = children;
+  const [step, setStep] = useState<"on" | "leaving" | "gone">(show ? "on" : "gone");
+  useEffect(() => {
+    if (show) return setStep("on");
+    // From the next frame: the chat draws the sent answer's line in this one,
+    // and a slide begun with it would be half over when it is first seen.
+    let done = 0;
+    const next = window.requestAnimationFrame(() => {
+      setStep((was) => (was === "gone" ? was : "leaving"));
+      done = window.setTimeout(() => setStep("gone"), 240);
+    });
+    return () => {
+      window.cancelAnimationFrame(next);
+      window.clearTimeout(done);
+    };
+  }, [show]);
+  if (step === "gone" && !show) return null;
+  return (
+    <div className={"choice-fold-tail" + (!show && step === "leaving" ? " is-leaving" : "")} inert={show ? undefined : true}>
+      <div>{said.current}</div>
+    </div>
+  );
+}
+
+/**
  * A question card. Crew's own "which account" card is drawn as an account
  * picker; every other card as questions and options.
  */
@@ -3182,7 +3213,7 @@ function QuestionCard({
     ) : null;
   const [askClose, setAskClose] = useState(() => cardIsClosing(card.id));
   // An answered card in the chat folds to one line once its answer is on its
-  // way (not while held, nor while it waits in line to be changed). Folded
+  // way (not while held), also while it waits in the bot's line. Folded
   // by default; each card keeps its own choice while the app runs.
   const [folded, setFolded] = useState(() => foldedCards.get(card.id) ?? true);
   const cardAbout = (card.about || "").trim();
@@ -3203,6 +3234,7 @@ function QuestionCard({
   // Changing an answer that still waits in the bot's line: the card opens
   // again with what was sent.
   const [editing, setEditing] = useState(false);
+  const [cap, setCap] = useState<number | null>(null);
   // Undone, the card is open again.
   useEffect(() => {
     if (card.state === "pending") setSent(false);
@@ -3753,6 +3785,7 @@ function QuestionCard({
     note = "",
   ) {
     if (!onAnswer) return;
+    if (!closed) setCap(cardRef.current?.offsetHeight || null);
     setSent(true);
     // A question off the path goes back empty; the daemon drops it anyway.
     const onPath = shownQuestions(questions, answers);
@@ -3789,12 +3822,18 @@ function QuestionCard({
     setSent(false);
     setEditing(true);
   }
+  function keepAnswer() {
+    setCap(cardRef.current?.offsetHeight || null);
+    setEditing(false);
+  }
   const askerName = agents.find((a) => a.id === asker)?.name || "";
   // "Read" shows only after the user saw the card open or its answer on its
   // way, not on every old card.
   const sawOnWay = useRef(false);
   const sawHeld = useRef(false);
-  if (card.delivery === "held") sawHeld.current = true;
+  const waiting = !open && card.delivery === "queued" && answerWaiting;
+  // One that waited said so on its line: it stays folded when it goes.
+  if (card.delivery === "held" || waiting) sawHeld.current = true;
   if (card.state === "pending" || card.delivery === "held" || card.delivery === "queued") sawOnWay.current = true;
   // Sent with no wait: nothing has said so yet, so the card stays open with
   // that line for a moment before it folds.
@@ -3805,6 +3844,30 @@ function QuestionCard({
     const fold = window.setTimeout(() => setSaidSent(true), 2500);
     return () => window.clearTimeout(fold);
   }, [sentAtOnce]);
+  const canFold =
+    foldable &&
+    !open &&
+    card.state === "answered" &&
+    card.delivery !== "held" &&
+    !(sentAtOnce && !saidSent);
+  // A card just answered or left as it was is drawn open once, then slides.
+  const [slides, setSlides] = useState(canFold);
+  useLayoutEffect(() => {
+    if (canFold) void cardRef.current?.offsetHeight;
+    setSlides(canFold);
+  }, [canFold]);
+  const isFolded = canFold && folded && slides;
+  // Sent, a card draws its answers in another shape: a stack lists every
+  // question again, one question only its pick. It keeps its height until the
+  // answer is in, and then folds from there without growing first.
+  const capped = cap !== null && !open && (canFold || card.state === "pending" || editing);
+  useEffect(() => {
+    if (cap === null) return;
+    if (!capped) return setCap(null);
+    if (!canFold) return;
+    const done = window.setTimeout(() => setCap(null), 240);
+    return () => window.clearTimeout(done);
+  }, [cap, capped, canFold]);
   const botOf = (id: string) => agents.find((a) => a.id === id);
   const nameOf = (id: string) => botOf(id)?.name || id;
   const faceOf = (id: string) => {
@@ -3856,14 +3919,14 @@ function QuestionCard({
     status = (
       <div className="choice-status">
         <span className="choice-status-text">{t("thread.answerEditing")}</span>
-        <button type="button" className="choice-status-btn is-plain" onClick={() => setEditing(false)}>
+        <button type="button" className="choice-status-btn is-plain" onClick={keepAnswer}>
           {t("thread.answerKeep")}
         </button>
       </div>
     );
   } else if (!open && card.delivery === "held" && card.held_until) {
     status = <AnswerHold until={card.held_until} total={card.hold_ms} onUndo={onUndo} onSendNow={onSendNow} takeFocus={keyedSend.current} />;
-  } else if (!open && card.delivery === "queued" && answerWaiting) {
+  } else if (waiting) {
     status = (
       <div className="choice-status">
         <span className="choice-status-text">
@@ -4862,13 +4925,6 @@ function QuestionCard({
     );
   }
 
-  const canFold =
-    foldable &&
-    !open &&
-    card.state === "answered" &&
-    card.delivery !== "held" &&
-    !(card.delivery === "queued" && answerWaiting) &&
-    !(sentAtOnce && !saidSent);
   // Kept around an answered card from the start, so it folds with a short
   // slide when its held answer goes on, not with a jump.
   const foldWrap = foldable && card.state === "answered";
@@ -4887,9 +4943,10 @@ function QuestionCard({
     <div
       className={
         "choice-card is-" + card.state + (handed ? " is-handed" : "") + (typing ? " is-typing" : "") +
-        (canFold ? " is-foldable" + (folded ? " is-folded" : "") : "")
+        (canFold ? " is-foldable" + (isFolded ? " is-folded" : "") : "")
       }
       ref={cardRef}
+      style={capped ? { maxHeight: cap, minHeight: canFold ? undefined : cap, overflow: "hidden" } : undefined}
       tabIndex={open && onAnswer ? -1 : undefined}
       onKeyDown={onCardKey}
       {...typingProps}
@@ -4898,11 +4955,12 @@ function QuestionCard({
         <button
           type="button"
           className="choice-fold"
-          aria-expanded={!folded}
+          aria-expanded={!isFolded}
           onClick={() => {
             const next = !folded;
             foldedCards.set(card.id, next);
             setFolded(next);
+            setCap(null);
           }}
         >
           <span className="choice-fold-ico">
@@ -4916,12 +4974,12 @@ function QuestionCard({
         </button>
       ) : null}
       <div className={foldWrap ? "choice-fold-body" : "choice-fold-plain"}>
-      <div className={foldWrap ? "choice-fold-inner" : "choice-fold-plain"} inert={canFold && folded ? true : undefined}>
+      <div className={foldWrap ? "choice-fold-inner" : "choice-fold-plain"} inert={isFolded ? true : undefined}>
       {open ? fileInputEl : null}
       {cardHead(null, true)}
       {path.map((qi) => renderQuestion(questions[qi], qi))}
       {closedLine}
-      {status}
+      {canFold && waiting ? null : status}
       {byLine}
       {keysHint}
       {open && onAnswer && !handed && (!instant || stuck) ? (
@@ -4939,6 +4997,7 @@ function QuestionCard({
       ) : null}
       </div>
       </div>
+      {canFold && (waiting || isFolded) ? <FoldTail show={waiting}>{status}</FoldTail> : null}
       {viewerEl}
     </div>
     {closeDialog}
