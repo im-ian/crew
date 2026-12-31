@@ -1744,6 +1744,19 @@ fn show_notes(notes: memory::Notes) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Save the memory of `id`, and tell a bot that saved its own when it has
+/// grown long.
+fn save_memory(id: String, text: String, how: memory::Save) -> anyhow::Result<()> {
+    save_notes(memory::Notes::Bot { agent: id.clone() }, text, how)?;
+    // Only counted here, never printed, so it needs no masking.
+    if session_agent_id().is_some_and(|me| me == id) {
+        if let Some(notice) = memory::long_notice(&memory::read(&id)) {
+            println!("{notice}");
+        }
+    }
+    Ok(())
+}
+
 fn run_memory(cmd: MemoryCmd) -> anyhow::Result<()> {
     match cmd {
         MemoryCmd::Show { agent } => {
@@ -1758,7 +1771,7 @@ fn run_memory(cmd: MemoryCmd) -> anyhow::Result<()> {
             if body.trim().is_empty() {
                 anyhow::bail!("memory set needs text; it replaces the whole memory");
             }
-            save_notes(memory::Notes::Bot { agent: id }, body, memory::Save::Set)
+            save_memory(id, body, memory::Save::Set)
         }
         MemoryCmd::Append { agent, mut text } => {
             let id = memory_agent(agent, &mut text)?;
@@ -1766,7 +1779,7 @@ fn run_memory(cmd: MemoryCmd) -> anyhow::Result<()> {
             if body.trim().is_empty() {
                 anyhow::bail!("memory append needs text");
             }
-            save_notes(memory::Notes::Bot { agent: id }, body, memory::Save::Append)
+            save_memory(id, body, memory::Save::Append)
         }
     }
 }

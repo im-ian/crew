@@ -414,6 +414,9 @@ pub enum MemoryEvent {
     Appended(String),
     /// Over all that was there.
     Set(String),
+    /// A subagent saved it too. The session never saw those lines, and a
+    /// save does not say who made it, so none of them counts as known.
+    BySubagent,
 }
 
 /// Kept until a turn saves what its session holds. A restart loses them, and
@@ -460,6 +463,9 @@ impl Drop for OtherAiSaves<'_> {
 }
 
 fn after_events(mut known: MemorySeen, events: &[MemoryEvent]) -> MemorySeen {
+    if events.iter().any(|event| matches!(event, MemoryEvent::BySubagent)) {
+        return known;
+    }
     for event in events {
         match event {
             MemoryEvent::Appended(text) => {
@@ -471,6 +477,7 @@ fn after_events(mut known: MemorySeen, events: &[MemoryEvent]) -> MemorySeen {
                 known.seen = format!("{}\n{new}", known.seen).trim().to_string();
             }
             MemoryEvent::Set(text) => known.seen = crate::secrets::redact(text).trim().to_string(),
+            MemoryEvent::BySubagent => {}
         }
     }
     known
@@ -3079,6 +3086,7 @@ fn stream_line(
     let mut turn_end = false;
     if cli != CliKind::Other {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+            note_subagent_save(&session.id, cli, &v, state);
             for card in crate::tool_card::from_events(&v) {
                 if cli == CliKind::Claude && is_subagent_call(&v, &card.name) {
                     continue;
@@ -3464,6 +3472,7 @@ fn note_sealed_grok_child(session: &HeadlessSession, state: &mut ParseState, lin
 /// Tool cards wait until this line has updated the call sets, then flush.
 fn apply_grok_stdout(session: &HeadlessSession, state: &mut ParseState, line: &str) -> Option<String> {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+        note_subagent_save(&session.id, CliKind::Grok, &v, state);
         for card in crate::tool_card::from_events(&v) {
             // The side chat is the spawn. A child's own tools stay in
             // its grok session, not in the parent's tool run.
@@ -5007,6 +5016,35 @@ fn grok_event(v: &Value) -> (&Value, &str) {
 /// Claude's subagent tool. It was `Task` before it was `Agent`.
 fn is_subagent_tool(name: &str) -> bool {
     matches!(name, "Agent" | "Task")
+}
+
+/// A subagent's call that saves the bot's memory, in this line of its CLI.
+/// Claude marks such a line with the call that started the subagent, Grok with
+/// the child's session. Codex shows no subagent calls, so what its subagents
+/// save counts as known to the session.
+fn note_subagent_save(agent: &str, cli: CliKind, v: &Value, state: &ParseState) {
+    let child = match cli {
+        CliKind::Claude => from_subagent(v),
+        CliKind::Grok => grok_other_session(v, state),
+        _ => false,
+    };
+    if child && runs_memory_save(v) {
+        note_memory_event(agent, MemoryEvent::BySubagent);
+    }
+}
+
+/// A tool call in `v` whose command saves a memory.
+fn runs_memory_save(v: &Value) -> bool {
+    match v {
+        Value::Object(map) => map.iter().any(|(key, value)| match value.as_str() {
+            Some(text) if key == "command" => {
+                text.contains("crew memory append") || text.contains("crew memory set")
+            }
+            _ => runs_memory_save(value),
+        }),
+        Value::Array(items) => items.iter().any(runs_memory_save),
+        _ => false,
+    }
 }
 
 /// A line from inside a subagent: it carries the call that started it.
@@ -7434,6 +7472,45 @@ mod tests {
         // A CLI that doesn't say when it compacts hears the whole memory.
         let whole = own_memory_for_turn(false, true, Some(seen("a", "a")), &[added("b")], "a\nb", "hi");
         assert_eq!(whole.1, Some(memory_note("a\nb")));
+    }
+
+    /// A save by a subagent is news to the session that started it. One that
+    /// is not seen in the CLI's lines is taken as known, as every save by the
+    /// bot was; a subagent's line at worst makes a known line be told again.
+    #[test]
+    fn a_subagents_save_is_told_to_the_bots_own_session() {
+        let line = |parent: &str, command: &str| -> Value {
+            serde_json::from_str(&format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{"command":"{command}"}}}}]}},"parent_tool_use_id":{parent}}}"#
+            ))
+            .unwrap()
+        };
+        let save = "crew memory append <<'EOF'\\nb\\nEOF";
+        let claude = |agent: &str, v: &Value| {
+            note_subagent_save(agent, CliKind::Claude, v, &ParseState::default());
+            note_memory_event(agent, MemoryEvent::Appended("b".into()));
+            let events = pending_memory_events(agent);
+            memory_events().remove(agent);
+            let known = MemorySeen { start: "a".into(), seen: "a".into() };
+            own_memory_for_turn(true, true, Some(known), &events, "a\nb", "hi").1
+        };
+        let told = claude("sub-save", &line(r#""toolu_1""#, save)).unwrap();
+        assert!(told.contains("<added>\nb\n</added>"), "{told}");
+        assert!(claude("own-save", &line("null", save)).is_none());
+        assert!(claude("sub-other", &line(r#""toolu_1""#, "crew memory show")).is_none());
+
+        let state = ParseState { session_id: Some("parent-1".into()), ..ParseState::default() };
+        let grok = |sid: &str| -> Value {
+            serde_json::from_str(&format!(
+                r#"{{"method":"session/update","params":{{"sessionId":"{sid}","update":{{"sessionUpdate":"tool_call","toolCallId":"c","rawInput":{{"command":"crew memory set x"}}}}}}}}"#
+            ))
+            .unwrap()
+        };
+        note_subagent_save("grok-own", CliKind::Grok, &grok("parent-1"), &state);
+        assert!(pending_memory_events("grok-own").is_empty());
+        note_subagent_save("grok-sub", CliKind::Grok, &grok("child-1"), &state);
+        assert!(matches!(pending_memory_events("grok-sub")[..], [MemoryEvent::BySubagent]));
+        memory_events().remove("grok-sub");
     }
 
     #[test]
