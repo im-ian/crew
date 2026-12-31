@@ -8,6 +8,7 @@ import {
 import { useT } from "../LocaleContext";
 import { formatSchedule } from "../schedule";
 import type { Routine } from "../types";
+import { Play, Trash2 } from "../icons";
 import { ContextMenu } from "./ContextMenu";
 import { SettingSwitch } from "./Field";
 
@@ -93,6 +94,7 @@ export function RoutinesModal({
             items={[
               {
                 type: "action",
+                icon: Play,
                 label: t("common.runNow"),
                 onClick: () => {
                   setMenu(null);
@@ -102,6 +104,7 @@ export function RoutinesModal({
               { type: "sep" },
               {
                 type: "action",
+                icon: Trash2,
                 label: t("common.delete"),
                 danger: true,
                 onClick: () => {

@@ -10861,8 +10861,15 @@ textarea.textin.skill-body {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 .ctx.open { display: block; }
+/* Taller than a low window, it scrolls. One with a submenu cannot: that would cut the submenu off. */
+.ctx:not(:has(> .ctx-sub)) {
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
 .ctx button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
   width: 100%;
   text-align: left;
   background: transparent;
@@ -10875,9 +10882,9 @@ textarea.textin.skill-body {
 }
 .ctx button:hover,
 .ctx button:focus-visible { background: var(--chip); }
+.ctx button.ctx-remove { color: var(--blocked); }
 .ctx button:disabled { color: var(--faint); background: transparent; cursor: default; }
 .ctx button[hidden] { display: none; }
-.ctx-remove { color: var(--blocked); }
 .ctx-sep {
   height: 1px;
   background: var(--menu-line);
@@ -10894,27 +10901,21 @@ textarea.textin.skill-body {
   cursor: default;
 }
 .ctx-sub { position: relative; }
-.ctx-sub > button {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-}
-.ctx button:has(.ctx-hint),
-.ctx button:has(.ctx-ico) {
-  display: flex;
-  align-items: center;
-  gap: var(--space-16);
-}
-.ctx button:has(.ctx-ico) { gap: var(--space-8); }
 .ctx-ico {
   display: grid;
   place-items: center;
   flex-shrink: 0;
   color: var(--muted);
 }
-.ctx-hint {
+/* Red with a row that deletes, faint with one that cannot be pressed. */
+.ctx-remove > .ctx-ico,
+.ctx button:disabled > .ctx-ico { color: inherit; }
+.ctx-hint,
+.ctx-caret {
   margin-left: auto;
+  padding-left: var(--space-8);
+}
+.ctx-hint {
   color: var(--faint);
   font-size: var(--text-sm);
 }
