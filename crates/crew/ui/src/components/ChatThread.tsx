@@ -5187,7 +5187,7 @@ function Bubble({
                       <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} marksAgent={currentAgent?.id} />
                     ) : null}
                     {forwards.map((forward, i) => (
-                      <ForwardCard key={i} forward={forward} baseDir={workDir(currentAgent)} />
+                      <ForwardCard key={i} forward={forward} baseDir={workDir(currentAgent)} remote={!!currentAgent?.remote} />
                     ))}
                     {sent.groups.length ? (
                       <RegionNotes groups={sent.groups} beforeComment={!!prose.trim()} agent={currentAgent?.id} messageId={m.id} />

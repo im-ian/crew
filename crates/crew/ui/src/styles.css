@@ -8405,6 +8405,7 @@ button.forward-card-head { cursor: pointer; }
 .forward-card-attached { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-6); }
 .forward-card-attached p { display: contents; }
 .forward-card-attached img { width: 76px; height: 52px; margin: 0; border-radius: var(--radius-md); object-fit: cover; }
+.forward-card-unsent { margin-top: var(--space-4); font-size: var(--text-sm); opacity: 0.65; }
 /* Under an original: where it went. */
 .forwarded-to {
   display: flex;

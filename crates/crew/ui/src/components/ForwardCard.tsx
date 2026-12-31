@@ -87,6 +87,9 @@ const MEDIA_LINE = /^\s*(?:!\[[^\]]*\]\(.+\)|\[[^\]]*\]\(.+\s"(?:video|audio)"\)
 /** A link to a file, not to a web page: how an attachment is written. */
 const FILE_LINE = /^\s*\[[^\]]*\]\((?!<?(?:https?|mailto):).+\)\s*$/;
 
+/** A file on this PC, not a web address. */
+const LOCAL_TARGET = /\]\((?!<?https?:)/;
+
 /** The message's words, and the pictures and files to draw under them. */
 function splitAttached(text: string): { words: string; attached: string } {
   const words: string[] = [];
@@ -105,7 +108,16 @@ function splitAttached(text: string): { words: string; attached: string } {
 }
 
 /** One forwarded message inside the user's balloon. */
-export function ForwardCard({ forward, baseDir }: { forward: Forward; baseDir?: string }) {
+export function ForwardCard({
+  forward,
+  baseDir,
+  remote = false,
+}: {
+  forward: Forward;
+  baseDir?: string;
+  /** Sent to a bot on another PC, which gets the words but not this PC's files. */
+  remote?: boolean;
+}) {
   const t = useT();
   const { locale } = useLocale();
   const trail = useContext(TrailContext);
@@ -168,6 +180,7 @@ export function ForwardCard({ forward, baseDir }: { forward: Forward; baseDir?: 
         </button>
       ) : null}
       {attached ? <MdBody className="forward-card-attached md" text={attached} agents={agents} baseDir={baseDir} /> : null}
+      {remote && LOCAL_TARGET.test(attached) ? <div className="forward-card-unsent">{t("forward.filesKept")}</div> : null}
     </div>
   );
 }
