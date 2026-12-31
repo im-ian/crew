@@ -21,7 +21,21 @@ pub struct TurnOrigin {
     /// Crew asked for this turn: it reports background work a bot asked for
     /// and was not told of. Work it leaves gets no such turn (`owed_work`).
     pub work_report: bool,
+    /// `from` answered what the bot asked it, and the turn goes on with the
+    /// work the bot asked for: that of `reply_agent`, who waits on it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub goes_on: bool,
+    /// The work `reply_agent` is on for another bot: the turn this one's
+    /// answer wakes it with goes on with that. None when it asked for the
+    /// user, or for nobody. That work may be part of another bot's in turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<Box<TurnOrigin>>,
 }
+
+/// The longest chain of askers a turn carries. It is saved, nested, in JSON,
+/// which reads 128 levels at most. Bots that keep asking round in a circle
+/// lose the oldest asker, not the turn.
+const MAX_CHAIN: usize = 32;
 
 impl TurnOrigin {
     pub fn user() -> Self {
@@ -29,6 +43,45 @@ impl TurnOrigin {
             from: "user".into(),
             ..Self::default()
         }
+    }
+
+    /// `asker` asked, in a turn that was on `work` for another bot.
+    pub fn asked_by(asker: &str, work: Option<TurnOrigin>) -> Self {
+        Self {
+            from: asker.to_string(),
+            reply_agent: Some(asker.to_string()),
+            part_of: work.and_then(|work| work.cut_to(MAX_CHAIN - 1)).map(Box::new),
+            ..Self::default()
+        }
+    }
+
+    /// The turn `speaker`'s answer to this one wakes its asker with. It goes
+    /// on with the work the asker asked for, or answers no one, so the two
+    /// cannot keep waking each other.
+    pub fn answered_by(&self, speaker: &str) -> Self {
+        Self {
+            from: speaker.to_string(),
+            goes_on: self.part_of.is_some(),
+            reply_agent: self.part_of.as_ref().and_then(|work| work.reply_agent.clone()),
+            part_of: self.part_of.as_ref().and_then(|work| work.part_of.clone()),
+            ..Self::default()
+        }
+    }
+
+    /// The bots that wait on this turn: the one its answer goes to, the one
+    /// that bot asked for, and so on.
+    pub fn askers(&self) -> Vec<&str> {
+        std::iter::successors(Some(self), |o| o.part_of.as_deref())
+            .map_while(|o| o.reply_agent.as_deref())
+            .collect()
+    }
+
+    fn cut_to(mut self, links: usize) -> Option<Self> {
+        if links == 0 {
+            return None;
+        }
+        self.part_of = self.part_of.and_then(|work| work.cut_to(links - 1)).map(Box::new);
+        Some(self)
     }
 
     /// A turn whose reply is copied to `chat`, a bot that did not ask for it.
@@ -90,22 +143,21 @@ fn envelope_from(raw: &str) -> String {
     }
 }
 
-/// Fold a sender's in-flight origin into a newly parsed envelope origin so a
-/// bot-to-bot tell still posts back to the bot who asked.
-pub fn inherit_origin(parent: Option<&TurnOrigin>, mut child: TurnOrigin) -> TurnOrigin {
-    if child.reply_agent.is_none() {
-        if let Some(agent) = parent.and_then(|p| p.reply_agent.clone()) {
-            child.reply_agent = Some(agent);
-        }
+/// The origin of what `child.from` says to `to`, in the turn `parent` stands
+/// for. `work` is that turn's work, when it is another bot's.
+///
+/// The answer goes to the bot that asked, which goes on with its work when it
+/// comes. A tell to the very bot whose work it is reports to it: that bot goes
+/// on as with a reply, and what it says then goes back to nobody here, or two
+/// bots reporting to each other would never stop.
+pub fn told_origin(parent: Option<&TurnOrigin>, work: Option<TurnOrigin>, child: TurnOrigin, to: &str) -> TurnOrigin {
+    if child.routine.is_some() || child.from == "user" || child.from.is_empty() {
+        return child;
     }
-    if child.reply_agent.is_none()
-        && child.routine.is_none()
-        && child.from != "user"
-        && !child.from.is_empty()
-    {
-        child.reply_agent = Some(child.from.clone());
+    match parent.filter(|p| waiting_asker(p, &child.from).as_deref() == Some(to)) {
+        Some(asked) => asked.answered_by(&child.from),
+        None => TurnOrigin::asked_by(&child.from, work),
     }
-    child
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -124,40 +176,68 @@ pub fn postback_targets(origin: &TurnOrigin, speaker: &str) -> Postback {
     Postback { agent }
 }
 
-/// The bot to wake with the speaker's reply: one that ran `crew tell` itself
-/// and is waiting on the answer. A reply passed on to the chat a chain started
-/// in waits for that chat's next prompt instead.
+/// The bot to wake with the speaker's reply: the one that ran `crew tell`, or
+/// whose work the turn goes on with. A reply only copied to a chat waits for
+/// that chat's next prompt instead.
 pub fn waiting_asker(origin: &TurnOrigin, speaker: &str) -> Option<String> {
     postback_targets(origin, speaker)
         .agent
-        .filter(|asker| *asker == origin.from)
+        .filter(|asker| *asker == origin.from || origin.goes_on)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn bot_hop(parent: &TurnOrigin) -> TurnOrigin {
-        inherit_origin(
-            Some(parent),
-            TurnOrigin {
-                from: "beta".into(),
-                ..TurnOrigin::default()
-            },
-        )
+    /// What `from` tells `to` in the turn `parent` stands for.
+    fn tell(parent: &TurnOrigin, from: &str, to: &str) -> TurnOrigin {
+        let work = waiting_asker(parent, from).map(|_| parent.clone());
+        told_origin(Some(parent), work, TurnOrigin { from: from.into(), ..TurnOrigin::default() }, to)
     }
 
     #[test]
-    fn only_the_bot_that_told_waits_for_the_reply() {
-        let told = bot_hop(&TurnOrigin::user());
+    fn the_answer_goes_to_the_bot_that_asked_and_then_up() {
+        let told = tell(&TurnOrigin::user(), "beta", "gamma");
         assert_eq!(waiting_asker(&told, "gamma").as_deref(), Some("beta"));
+        assert_eq!(told.answered_by("gamma"), TurnOrigin { from: "gamma".into(), ..TurnOrigin::default() });
         assert_eq!(waiting_asker(&TurnOrigin::reply_to("alpha"), "beta"), None);
-        // A reply goes to alpha's chat, but alpha did not run the tell, so it
-        // is not woken; beta is not woken either, since the reply is not sent
-        // to it.
-        let passed = bot_hop(&TurnOrigin::reply_to("alpha"));
-        assert_eq!(passed.reply_agent.as_deref(), Some("alpha"));
-        assert_eq!(waiting_asker(&passed, "gamma"), None);
+
+        // user -> alpha -> beta -> gamma
+        let beta = tell(&TurnOrigin::user(), "alpha", "beta");
+        let gamma = tell(&beta, "beta", "gamma");
+        assert_eq!(gamma.askers(), ["beta", "alpha"]);
+        let beta_goes_on = gamma.answered_by("gamma");
+        assert_eq!(waiting_asker(&beta_goes_on, "beta").as_deref(), Some("alpha"));
+        assert_eq!(beta_goes_on.askers(), ["alpha"]);
+        let alpha_goes_on = beta_goes_on.answered_by("beta");
+        assert_eq!(waiting_asker(&alpha_goes_on, "alpha"), None, "alpha answers the user");
+        // It asks once more on the way: the answer still finds its way up.
+        assert_eq!(tell(&beta_goes_on, "beta", "delta").askers(), ["beta", "alpha"]);
+    }
+
+    /// A tell back to the bot whose work it is, is the answer.
+    #[test]
+    fn a_tell_to_the_bot_that_asked_reports_to_it() {
+        let beta = tell(&TurnOrigin::user(), "alpha", "beta");
+        let gamma = tell(&beta, "beta", "gamma");
+        let report = tell(&gamma, "gamma", "beta");
+        assert_eq!(report, gamma.answered_by("gamma"));
+        assert_eq!(waiting_asker(&report, "beta").as_deref(), Some("alpha"));
+        let done = tell(&report, "beta", "alpha");
+        assert_eq!(waiting_asker(&done, "alpha"), None);
+    }
+
+    /// Bots that ask round in a circle: the chain stays short enough to save.
+    #[test]
+    fn a_chain_of_askers_has_an_end() {
+        let ring = ["alpha", "beta", "gamma"];
+        let mut turn = TurnOrigin::user();
+        for i in 0..400 {
+            turn = tell(&turn, ring[i % 3], ring[(i + 1) % 3]);
+        }
+        assert_eq!(turn.askers().len(), MAX_CHAIN);
+        let saved = serde_json::to_string(&turn).unwrap();
+        assert_eq!(serde_json::from_str::<TurnOrigin>(&saved).unwrap(), turn);
     }
 
     #[test]
@@ -182,16 +262,11 @@ mod tests {
     }
 
     #[test]
-    fn inherit_sets_reply_agent_for_peer_tell() {
-        let child = origin_from_envelope("[crew from:alpha]\nplease review");
-        let merged = inherit_origin(None, child);
-        assert_eq!(merged.reply_agent.as_deref(), Some("alpha"));
-        let user = origin_from_envelope("[crew from:user]\nhello");
-        let merged = inherit_origin(None, user);
-        assert!(merged.reply_agent.is_none());
-        let parent = TurnOrigin::reply_to("alpha");
-        let merged = inherit_origin(Some(&parent), origin_from_envelope("[crew from:user]\nhey"));
-        assert_eq!(merged.reply_agent.as_deref(), Some("alpha"));
+    fn only_a_bot_asks_for_a_reply() {
+        let bot = told_origin(None, None, origin_from_envelope("[crew from:alpha]\nplease review"), "beta");
+        assert_eq!(bot.reply_agent.as_deref(), Some("alpha"));
+        let user = told_origin(None, None, origin_from_envelope("[crew from:user]\nhello"), "beta");
+        assert!(user.reply_agent.is_none());
     }
 
     #[test]

@@ -25,6 +25,9 @@ use crate::protocol::{AgentInfo, AgentStatus, AskQuestion, BookmarkItem, Bookmar
 use crate::pty_agent::{self, PtySession};
 use crate::targeting::{self, TurnOrigin};
 
+#[cfg(test)]
+mod answer_tests;
+mod answers;
 mod done;
 mod manage;
 mod secret_gate;
@@ -634,7 +637,14 @@ fn teammate_state(id: &str, reader: &str, turn_end: bool) -> Option<String> {
         .unwrap_or_else(|| id.to_string());
     let all = running_work(id);
     let watch = work_for(id, reader, &all);
-    let line = if !watch.is_empty() {
+    let asked = answers::asked_for(id, reader);
+    let line = if watch.is_empty() && !asked.is_empty() {
+        let asked: Vec<String> = asked.iter().map(|bot| format!("@{bot}")).collect();
+        format!(
+            "{name} asked {} for this and is waiting on the answer. Its result comes back to you after that.",
+            asked.join(", ")
+        )
+    } else if !watch.is_empty() {
         let n = watch.len();
         let tasks = if n == 1 { "task" } else { "tasks" };
         format!(
@@ -695,9 +705,16 @@ fn work_for(id: &str, reader: &str, all: &[String]) -> Vec<String> {
     crate::owed_work::running_for(id, reader).unwrap_or_else(|| all.to_vec())
 }
 
-/// `working_in_background`, for the bot that reads what `id` says.
+/// `working_in_background`, for the bot that reads what `id` says. A teammate
+/// that `id` asked for `reader`'s work is work under way too.
 fn working_for(id: &str, reader: &str) -> bool {
-    !work_for(id, reader, &running_work(id)).is_empty()
+    !work_for(id, reader, &running_work(id)).is_empty() || !answers::asked_for(id, reader).is_empty()
+}
+
+/// `working_for`, without what a bot that `id` asked still runs after its
+/// answer: that may never end, and `reader` is not kept waiting on it.
+fn more_to_come(id: &str, reader: &str) -> bool {
+    !work_for(id, reader, &running_work(id)).is_empty() || answers::unanswered(id, reader)
 }
 
 /// A reply as the bot that asked reads it: a handoff, or a progress report
@@ -814,11 +831,21 @@ impl Gone {
 /// What waits for `id`, called `name`, goes with it. The bots that ran the
 /// tells in it were told "ok", so each hears that they did not arrive. The
 /// user sees it happen, and a reply was never said to be sent.
+///
+/// What `id` still owed to a bot on another's work wakes that bot, which goes
+/// on without it (`answers`).
 fn drop_inbox(id: &str, name: &str, gone: Gone) {
-    let tells = clear_inbox(id)
-        .into_iter()
-        .filter(|item| from_teammate(item) && item.msg_id.is_some())
-        .map(|item| Unsent { from: item.origin.from, to: id.into(), name: name.into(), why: gone.why().into() });
+    let waited: Vec<PendingDelivery> = clear_inbox(id).into_iter().filter(from_teammate).collect();
+    answers::save_wakes(id);
+    let answers = waited.iter().filter(|item| item.origin.goes_on && !item.origin.wake_spent).map(|item| item.origin.clone());
+    answers::gone(id, name, answers.collect(), gone.why(), !matches!(gone, Gone::Reset));
+    let tells = waited.into_iter().filter(|item| item.msg_id.is_some()).map(|item| Unsent {
+        from: item.origin.from.clone(),
+        to: id.into(),
+        name: name.into(),
+        why: gone.why().into(),
+        origin: item.origin,
+    });
     undelivered(tells);
 }
 
@@ -1032,6 +1059,7 @@ pub(crate) fn requeue_unanswered_as(id: &str, flight: headless::InFlight, back: 
         }
     }
     note_parked(id, parked_ids(id));
+    answers::save_wakes(id);
 }
 
 fn inbox_front_parked(id: &str) -> bool {
@@ -1097,7 +1125,11 @@ fn enqueue_delivery(
         q.push_back(item);
         saved
     };
-    remember_tell(id, &saved);
+    if saved.msg_id.is_some() {
+        remember_tell(id, &saved);
+    } else {
+        answers::save_wakes(id);
+    }
     Ok(())
 }
 
@@ -1160,12 +1192,13 @@ fn interrupt_turn(id: &str) -> anyhow::Result<()> {
 /// `by_user`: the user stopped the turn, which closes its question cards. A
 /// teammate's stop, or a message of the user's that cuts in, leaves them open.
 fn halt_turn(id: &str, by_user: bool) -> anyhow::Result<()> {
-    halt_turn_as(id, by_user, GiveBack::Parked).map(|_| ())
+    halt_turn_as(id, by_user, None, GiveBack::Parked).map(|_| ())
 }
 
 /// `halt_turn`. `back`: how a prompt the CLI never answered goes back, at once
 /// for a message of the user's that cuts in to take along. True when one did.
-fn halt_turn_as(id: &str, by_user: bool, back: GiveBack) -> anyhow::Result<bool> {
+/// `by`: the bot that stops it, when one does.
+fn halt_turn_as(id: &str, by_user: bool, by: Option<&str>, back: GiveBack) -> anyhow::Result<bool> {
     // The owner stopped a teammate's job: they hear it is over, and its
     // prompt does not come back parked at the front of the line. It was
     // theirs, not the owner's, to send again.
@@ -1177,6 +1210,7 @@ fn halt_turn_as(id: &str, by_user: bool, back: GiveBack) -> anyhow::Result<bool>
     // Cleared before the prompt is put back, so the copy on those lines is
     // the one that runs when they eventually go out.
     clear_serial_after(id);
+    let owed = answers::owed_up(id);
     take_wake(id);
     if crate::owed_work::halted(id, by_user && back != GiveBack::AtOnce) {
         report_work_later(id);
@@ -1199,6 +1233,10 @@ fn halt_turn_as(id: &str, by_user: bool, back: GiveBack) -> anyhow::Result<bool>
         LiveAgent::Pty(_) => false,
     };
     finish_halted_turn(id, by_user);
+    // A prompt that goes again by itself still brings its answer.
+    if !gave_back || back == GiveBack::Parked {
+        answers::cut_off_for_good(id, owed, by, answers::Lost::Stopped);
+    }
     sync_waiting();
     Ok(gave_back)
 }
@@ -1316,6 +1354,7 @@ fn unheard_line() -> &'static str {
 pub(crate) fn halt_unheard(id: &str, flight: headless::InFlight) {
     let remote = unheard_remote_job(id);
     clear_serial_after(id);
+    let owed = answers::owed_up(id);
     take_wake(id);
     if !remote {
         requeue_unanswered(id, flight);
@@ -1324,6 +1363,7 @@ pub(crate) fn halt_unheard(id: &str, flight: headless::InFlight) {
     note_turn_failed(id, true);
     finish_halted_turn(id, false);
     crate::transcript::push_system(id, "crew", unheard_line(), None);
+    answers::cut_off_for_good(id, owed, None, answers::Lost::Unheard);
 }
 
 /// The first-output watch on a resumed turn. Its session is already dropped,
@@ -1465,6 +1505,7 @@ pub(crate) fn retry_failed_turn(id: &str, flight: headless::InFlight, error: &st
 fn park_unheard_again(id: &str, flight: headless::InFlight) {
     let remote = unheard_remote_job(id);
     clear_serial_after(id);
+    let owed = answers::owed_up(id);
     take_wake(id);
     if !remote {
         requeue_unanswered(id, flight);
@@ -1476,6 +1517,7 @@ fn park_unheard_again(id: &str, flight: headless::InFlight) {
     if !said {
         crate::transcript::push_system(id, "crew", line, None);
     }
+    answers::cut_off_for_good(id, owed, None, answers::Lost::Unheard);
 }
 
 fn auto_approve_gate() -> &'static Mutex<()> {
@@ -4887,6 +4929,9 @@ fn start_run(id: &str, start: Starting, mut run: Vec<PendingDelivery>) -> anyhow
             for item in &run {
                 unmark(id, item);
             }
+            if run.iter().any(|item| item.msg_id.is_none()) {
+                answers::save_wakes(id);
+            }
         }
         // Back one by one, each with what it carried, so each can still be
         // cancelled on its own.
@@ -4957,7 +5002,7 @@ fn next_run(id: &str) -> Vec<PendingDelivery> {
     };
     let joins = first.joins;
     let teammate = from_teammate(&first);
-    let from = first.origin.from.clone();
+    let origin = first.origin.clone();
     run.push(first);
     if joins {
         while let Some(more) = q.pop_front_if(|next| next.joins && !next.parked) {
@@ -4968,7 +5013,11 @@ fn next_run(id: &str) -> Vec<PendingDelivery> {
         // a later report has often made an earlier one stale already.
         let rest = std::mem::take(q);
         for item in rest {
-            if !item.parked && from_teammate(&item) && item.origin.from == from {
+            if !item.parked
+                && from_teammate(&item)
+                && item.origin.from == origin.from
+                && answers::go_together(&item.origin, &origin)
+            {
                 run.push(item);
             } else {
                 q.push_back(item);
@@ -5042,6 +5091,7 @@ fn cancel_queued(id: &str, msg_id: &str) -> anyhow::Result<()> {
     crate::transcript::remove_row(id, msg_id);
     forget_wait(id, msg_id);
     release(item.then);
+    answers::lost(id, &bot_name(id), &item.origin, answers::Lost::Cancelled.why());
     Ok(())
 }
 
@@ -5172,7 +5222,7 @@ fn send_queued_now(id: &str, msg_id: &str) -> anyhow::Result<()> {
     let busy = agent_busy(id).and_then(|busy| {
         if busy && is_headless(id) {
             let left_open = let_go_asks(id);
-            halt_turn_as(id, false, GiveBack::InTurn)?;
+            halt_turn_as(id, false, None, GiveBack::InTurn)?;
             note_cards_left_open(id, &left_open);
             agent_busy(id)
         } else {
@@ -5579,7 +5629,8 @@ fn run_chain(mut chain: VecDeque<SerialJob>) -> Vec<Unsent> {
             Ok(()) => break,
             Err(err) => {
                 eprintln!("[crew] serial -> {}: {err:#}", job.to);
-                unsent.push(Unsent::new(from, &job.to, &err));
+                let asked = tell_origin(from, &job.to, text, origin.as_ref());
+                unsent.push(Unsent::new(from, &job.to, &err, asked));
                 tell_dropped(&job.to, from);
             }
         }
@@ -5595,10 +5646,12 @@ struct Unsent {
     /// What `to` was called: it may be gone by now.
     name: String,
     why: String,
+    /// The turn it would have been.
+    origin: TurnOrigin,
 }
 
 impl Unsent {
-    fn new(from: &str, to: &str, err: &anyhow::Error) -> Self {
+    fn new(from: &str, to: &str, err: &anyhow::Error, origin: TurnOrigin) -> Self {
         let removed = !known_agent(to)
             && crate::remote::split_id(to).is_none()
             && crate::group_archive::holding(to).is_none();
@@ -5607,13 +5660,15 @@ impl Unsent {
             to: to.into(),
             name: bot_name(to),
             why: if removed { Gone::Removed.why().into() } else { err.to_string() },
+            origin,
         }
     }
 }
 
 /// The bots that ran these do not find out by themselves. Each gets one line
 /// in its chat for all of its tells that share a bot and a reason, and the
-/// same with its next prompt. No turn starts for it.
+/// same with its next prompt. No turn starts for it, unless it asked for work
+/// of another bot's: that bot waits on it (`answers`).
 fn undelivered(tells: impl IntoIterator<Item = Unsent>) {
     let mut counted: Vec<(Unsent, usize)> = Vec::new();
     for tell in tells {
@@ -5622,11 +5677,16 @@ fn undelivered(tells: impl IntoIterator<Item = Unsent>) {
             None => counted.push((tell, 1)),
         }
     }
-    for (Unsent { from, to, name, why }, n) in counted {
+    for (Unsent { from, to, name, why, origin }, n) in counted {
         if !known_agent(&from) {
             continue;
         }
         let line = undelivered_line(&name, n, &why);
+        // A report is no question: the bot that sent it is done.
+        let asked = targeting::waiting_asker(&origin, &to).as_deref() == Some(from.as_str());
+        if asked && answers::wake_without(&to, &origin, &line) {
+            continue;
+        }
         crate::transcript::push_system(&from, "crew", &line, None);
         let which = if paths::locale() == "en" {
             format!("You sent this with `crew tell {to}`. That bot did not read it.")
@@ -6032,11 +6092,7 @@ fn owed_wake(origin: &TurnOrigin, id: &str) -> Option<(String, TurnOrigin)> {
         return None;
     }
     let asker = targeting::waiting_asker(origin, id)?;
-    let wake = TurnOrigin {
-        from: id.to_string(),
-        ..TurnOrigin::default()
-    };
-    Some((asker, wake))
+    Some((asker, origin.answered_by(id)))
 }
 
 /// When each bot handed work to each other bot, `(asker, bot)` → a count, so
@@ -6081,7 +6137,7 @@ fn waiting_map() -> HashMap<String, Vec<String>> {
     // What runs, not the watch the header shows: that one is empty until the
     // turn that answered has wound up, and the asker would be said to be done.
     for (asker, bot) in answered {
-        if working_for(&bot, &asker) {
+        if more_to_come(&bot, &asker) {
             pairs.push((asker, bot));
         }
     }
@@ -6108,6 +6164,7 @@ fn waiting_map() -> HashMap<String, Vec<String>> {
     }
     pairs.extend(crate::remote::asked_out());
     pairs.extend(failed_wait_pairs());
+    pairs.extend(answers::waits_above());
     pairs.retain(|(asker, bot)| {
         asker != bot
             && known_agent(asker)
@@ -6547,6 +6604,9 @@ struct AgentWaits {
     /// Teammates' replies that a tell of theirs stands in for, and is not out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     held: Vec<SavedHeld>,
+    /// Teammates' answers that wait to wake the bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    wakes: Vec<answers::SavedWake>,
     /// Background work the bot's last turn left running after it answered.
     /// A restart ends it with the CLI, so the next daemon wakes the bot once
     /// to look at it (`restart_watch_wake`).
@@ -6580,7 +6640,8 @@ impl AgentWaits {
         let turn = self.turn.iter_mut().flat_map(|t| std::iter::once(&mut t.text).chain(t.after.iter_mut().map(|j| &mut j.text)));
         let waiting = self.tells.iter_mut().map(|t| &mut t.text).chain(self.fyis.iter_mut().map(|f| &mut f.text));
         let watch = self.watch.iter_mut().flat_map(|w| &mut w.what).chain(&mut self.task);
-        for text in turn.chain(waiting).chain(self.held.iter_mut().map(|h| &mut h.text)).chain(watch) {
+        let answers = self.held.iter_mut().map(|h| &mut h.text).chain(self.wakes.iter_mut().map(|w| &mut w.text));
+        for text in turn.chain(waiting).chain(answers).chain(watch) {
             n += masks.mask_counted(text);
         }
         n
@@ -6693,6 +6754,26 @@ struct SavedTell {
     skip_judgment: bool,
     #[serde(default)]
     watch_wake: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    goes_on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    part_of: Option<Box<TurnOrigin>>,
+}
+
+impl SavedTell {
+    fn origin(&self) -> TurnOrigin {
+        TurnOrigin {
+            from: self.from.clone(),
+            reply_agent: self.reply_agent.clone(),
+            routine: self.routine.clone(),
+            wake_spent: self.wake_spent,
+            skip_judgment: self.skip_judgment,
+            watch_wake: self.watch_wake,
+            goes_on: self.goes_on,
+            part_of: self.part_of.clone(),
+            ..TurnOrigin::default()
+        }
+    }
 }
 
 fn waits_edit_lock() -> &'static Mutex<()> {
@@ -6764,6 +6845,7 @@ fn store_waits(id: &str, saved: &AgentWaits) -> bool {
         && saved.turn.is_none()
         && saved.fyis.is_empty()
         && saved.held.is_empty()
+        && saved.wakes.is_empty()
         && saved.watch.is_none()
         && saved.task.is_none();
     if empty {
@@ -6963,6 +7045,8 @@ fn remember_tell_since(id: &str, item: &PendingDelivery, epoch: u64, front: bool
             routine: item.origin.routine.clone(),
             skip_judgment: item.origin.skip_judgment,
             watch_wake: item.origin.watch_wake,
+            goes_on: item.origin.goes_on,
+            part_of: item.origin.part_of.clone(),
         };
         let at = if front { 0 } else { saved.tells.len() };
         saved.tells.insert(at, tell);
@@ -7075,10 +7159,13 @@ fn note_followers(agent: &str) {
     });
 }
 
+/// How `resume_prompt` begins.
+const CUT_OFF_NOTE: &str = "[crew system] Crew restarted while you were working on the message below";
+
 /// The prompt that sends a cut-off turn on, in the session it was cut off in.
 fn resume_prompt(turn: &SavedTurn) -> String {
-    let mut note = String::from(
-        "[crew system] Crew restarted while you were working on the message below, \
+    let mut note = format!(
+        "{CUT_OFF_NOTE}, \
          and your turn was cut off. Continue from where you stopped and finish it. \
          Do not redo steps that are already done.",
     );
@@ -7121,6 +7208,7 @@ fn resumed_turn(id: &str, agent_cfg: &AgentConfig, current: u64) -> Option<Pendi
         }
         if turn.resumes >= MAX_TURN_RESUMES {
             crate::transcript::push_system(id, "crew", gave_up_line(&locale), None);
+            answers::lost(id, &bot_name(id), &turn.origin, answers::Lost::GaveUp.why());
         }
         return None;
     }
@@ -7295,6 +7383,7 @@ fn restore_waiting(cfg: &Config) {
                     to: id.clone(),
                     name: bot_name(id),
                     why: Gone::Stopped.why().into(),
+                    origin: meta.origin(),
                 });
                 continue;
             }
@@ -7303,16 +7392,7 @@ fn restore_waiting(cfg: &Config) {
                 newline: true,
                 msg_id: Some(meta.msg_id.clone()),
                 joins: false,
-                origin: TurnOrigin {
-                    from: meta.from.clone(),
-                    reply_agent: meta.reply_agent.clone(),
-                    routine: meta.routine.clone(),
-                    wake_spent: meta.wake_spent,
-                    skip_judgment: meta.skip_judgment,
-                    watch_wake: meta.watch_wake,
-                    compact_wake: false,
-                    work_report: false,
-                },
+                origin: meta.origin(),
                 then: VecDeque::new(),
                 parked: false,
                 report: false,
@@ -7333,6 +7413,7 @@ fn restore_waiting(cfg: &Config) {
             tells.retain(|tell| !q.iter().any(|item| item.msg_id == tell.msg_id));
             q.extend(tells);
         }
+        answers::restore_wakes(id, &saved.wakes);
         restore_held(id, &saved.held, &live);
         // A tell or a parked id whose row is no longer waiting would sit in
         // the file forever. The turn record is a different feature and stays.
@@ -10012,7 +10093,7 @@ fn apply_user_interrupt(
         UserSendAction::Stop => interrupt_turn(id)?,
         UserSendAction::Redirect => {
             let left_open = let_go_asks(id);
-            gave_back = halt_turn_as(id, false, GiveBack::AtOnce)?;
+            gave_back = halt_turn_as(id, false, None, GiveBack::AtOnce)?;
             note_cards_left_open(id, &left_open);
         }
         UserSendAction::Start => {}
@@ -10437,7 +10518,7 @@ fn tell_now(from: &str, to: &str, text: &str) -> anyhow::Result<Option<String>> 
     // A turn waiting on approval is answered by the next message anyway.
     if matches!(live_status(to), Ok(AgentStatus::Working)) {
         if is_headless(to) {
-            halt_turn_as(to, from == "user", GiveBack::InTurn)?;
+            halt_turn_as(to, from == "user", Some(from), GiveBack::InTurn)?;
         } else {
             note = Some(format!(
                 "{to} runs in a terminal, which cannot be stopped mid-turn, so your tell waits until it is free."
@@ -10457,8 +10538,9 @@ fn tell_now(from: &str, to: &str, text: &str) -> anyhow::Result<Option<String>> 
     } else {
         let mut unsent = Vec::new();
         for (text, origin) in before {
+            let asked = tell_origin(from, to, &text, origin.as_ref());
             if let Err(err) = tell_agent_origin(from, to, &text, origin, false, &mut VecDeque::new()) {
-                unsent.push(Unsent::new(from, to, &err));
+                unsent.push(Unsent::new(from, to, &err, asked));
                 tell_dropped(to, from);
             }
         }
@@ -10515,7 +10597,10 @@ fn tell_together(
 ) -> anyhow::Result<()> {
     let mut run: Vec<PendingDelivery> = Vec::new();
     if let Some(q) = inbox().lock().ok().as_mut().and_then(|map| map.get_mut(to)) {
-        let (own, rest) = std::mem::take(q).into_iter().partition::<Vec<_>, _>(|item| said_by(item, from));
+        let now = tell_origin(from, to, text, get_origin(from).as_ref());
+        let (own, rest) = std::mem::take(q)
+            .into_iter()
+            .partition::<Vec<_>, _>(|item| said_by(item, from) && answers::go_together(&item.origin, &now));
         *q = rest.into();
         run = own;
     }
@@ -10544,7 +10629,7 @@ fn tell_together(
         // The command says the last of them did not go.
         run.pop();
         let err = closing_error(to);
-        undelivered(run.iter().map(|_| Unsent::new(from, to, &err)));
+        undelivered(run.into_iter().map(|item| Unsent::new(from, to, &err, item.origin)));
         return Err(err);
     }
     for (text, parent) in &told {
@@ -10596,10 +10681,18 @@ pub(crate) fn wake_from_crew_shown(bot: &str, heard: &str, shown: &str) -> anyho
 }
 
 /// The origin `from`'s tell carries, from the turn it was sent from.
-fn tell_origin(from: &str, text: &str, parent: Option<&TurnOrigin>) -> TurnOrigin {
+fn tell_origin(from: &str, to: &str, text: &str, parent: Option<&TurnOrigin>) -> TurnOrigin {
     let envelope = crate::protocol::envelope(from, text);
     let parsed = targeting::origin_from_envelope(&envelope);
-    targeting::inherit_origin(parent, parsed)
+    targeting::told_origin(parent, parent.and_then(|p| work_of(p, from)), parsed, to)
+}
+
+/// The work of another bot's that `id` is on in the turn `origin` stands for.
+/// A bot on another PC waits on it only until its request is answered.
+fn work_of(origin: &TurnOrigin, id: &str) -> Option<TurnOrigin> {
+    let work = continued_origin(origin, id)?;
+    let remote = work.reply_agent.as_deref().is_some_and(crate::remote::is_remote);
+    (!(remote && origin.wake_spent)).then_some(TurnOrigin { wake_spent: false, ..work })
 }
 
 /// `then` is the rest of a chain that waits on this tell's turn.
@@ -10698,18 +10791,7 @@ fn post_tell(
     origin: Option<TurnOrigin>,
 ) -> (PendingDelivery, Option<TurnOrigin>) {
     let parent = origin.or_else(|| get_origin(from));
-    let mut origin = tell_origin(from, text, parent.as_ref());
-    // A chain hands its answer back to the bot it started with. When that is
-    // a teammate on another PC, the local bot a representative asked answers
-    // the representative instead: it wakes, and decides what goes out.
-    if crate::remote::is_rep(from)
-        && origin
-            .reply_agent
-            .as_deref()
-            .is_some_and(|r| crate::remote::split_id(r).is_some() && !known_agent(r))
-    {
-        origin.reply_agent = Some(from.to_string());
-    }
+    let origin = tell_origin(from, to, text, parent.as_ref());
     let msg = match take_shown_as(to, text) {
         Some(line) => crate::transcript::push_tell_line(to, &line),
         None => crate::transcript::push_system(to, from, text, asked_by(&origin, to)),
@@ -10767,7 +10849,12 @@ fn tell_remote(
     let from = from_id(from);
     let parent = origin.or_else(|| get_origin(&from));
     let asker = (from != "user" && known_agent(&from)).then_some(from.as_str());
-    let rid = crate::remote::tell(asker, to, text)?;
+    // To the very teammate whose request the turn is on, it is no question for it.
+    let work = parent
+        .as_ref()
+        .and_then(|p| work_of(p, &from))
+        .filter(|work| work.reply_agent.as_deref() != Some(to));
+    let rid = crate::remote::tell_for(asker, work, to, text)?;
     if let Some(asker) = asker {
         note_asked(asker, &rid);
         crate::transcript::push_remote_tell(&rid, asker, text, Some(asker.to_string()));
@@ -10822,14 +10909,12 @@ pub(crate) fn remote_reply(asker: &str, from: &str, text: &str) {
 }
 
 /// The remote bot is done: wake the bot that asked, as `wake_asker` does.
-pub(crate) fn remote_wake(asker: &str, from: &str) {
+/// `wake`: the turn its answer starts.
+pub(crate) fn remote_wake(asker: &str, wake: TurnOrigin) {
     if !known_agent(asker) {
         return;
     }
-    let wake = TurnOrigin {
-        from: from.to_string(),
-        ..TurnOrigin::default()
-    };
+    let from = &*wake.from.clone();
     let Some(reply) = take_handoff_from(asker, from) else {
         return;
     };
@@ -10848,7 +10933,9 @@ pub(crate) fn remote_turn_over(id: &str) {
     let origin = get_origin(id);
     // An error with nothing said is not an answer: the teammate hears it failed.
     if !(turn_failed(id) && crate::remote::end_job(id, origin.as_ref(), "failed")) {
-        crate::remote::turn_over(id, origin.as_ref());
+        let asker = origin.as_ref().and_then(|o| asked_by(o, id));
+        let waits = asker.is_some_and(|asker| answers::unanswered(id, &asker));
+        crate::remote::turn_over(id, origin.as_ref(), waits);
     }
 }
 
@@ -12809,7 +12896,7 @@ fn ask_for_report(id: &str, origin: TurnOrigin) {
     if q.iter().any(|item| item.report && item.origin == origin) {
         return;
     }
-    eprintln!("[crew] {id}: asked to report background work to {}", origin.from);
+    eprintln!("[crew] {id}: asked to report background work to {}", origin.reply_agent.as_deref().unwrap_or(&origin.from));
     q.push_back(PendingDelivery {
         // Written as it starts (`next_run`).
         text: String::new(),
@@ -12847,8 +12934,8 @@ fn report_text(origin: &TurnOrigin, what: &[String]) -> String {
 }
 
 /// The origin of a turn that carries on `prev`'s work: the same asker, with a
-/// wake of its own. That wake comes back to the asker as a
-/// turn that answers no one, so the two cannot keep waking each other. None
+/// wake of its own. That wake never comes back to `id`
+/// (`TurnOrigin::answered_by`), so the two cannot keep waking each other. None
 /// when `prev`'s reply went to no bot. The request of a bot on another PC ended
 /// with that turn, so there the wake is spent: the reply is not the answer to
 /// another request of theirs.
@@ -12859,6 +12946,8 @@ fn continued_origin(prev: &TurnOrigin, id: &str) -> Option<TurnOrigin> {
         reply_agent: prev.reply_agent.clone(),
         routine: prev.routine.clone(),
         wake_spent: crate::remote::is_remote(&asker),
+        goes_on: prev.goes_on,
+        part_of: prev.part_of.clone(),
         ..TurnOrigin::default()
     })
 }
@@ -13019,6 +13108,7 @@ fn wake_asker(id: &str) {
 }
 
 fn wake_asker_inner(id: &str) {
+    let owed = answers::owed_up(id);
     let Some((asker, wake)) = take_wake(id) else {
         return;
     };
@@ -13026,8 +13116,8 @@ fn wake_asker_inner(id: &str) {
         return;
     }
     // A failed turn left the asker a line, for its next prompt. It is not
-    // woken for it.
-    if turn_failed(id) {
+    // woken for it, unless another bot waits on what it asked.
+    if turn_failed(id) && owed.is_none() {
         return;
     }
     // It also ran `crew tell` back. That tell is the one turn the asker gets,
@@ -13039,8 +13129,10 @@ fn wake_asker_inner(id: &str) {
     // same prompt. A turn that said nothing and reported with `--fyi` only
     // wakes it with those notes: once, either way.
     // A progress report that comes soon after the last one waits for the
-    // asker's next prompt instead of waking it again. A result always wakes.
-    if working_for(id, &asker) && !progress_may_wake(&asker, id) {
+    // asker's next prompt instead of waking it again. A result always wakes,
+    // and so does what `id` says once all it asked have answered: what they
+    // still run may never end.
+    if more_to_come(id, &asker) && !progress_may_wake(&asker, id) {
         return;
     }
     let (text, taken) = match take_handoff_from(&asker, id) {
@@ -13048,6 +13140,10 @@ fn wake_asker_inner(id: &str) {
         None => {
             let notes = take_fyis_from(&asker, id);
             if notes.is_empty() {
+                // The rest of its work still brings an answer.
+                if let Some(owed) = owed.filter(|_| !working_for(id, &asker)) {
+                    answers::lost(id, &bot_name(id), &owed, answers::Lost::Silent.why());
+                }
                 return;
             }
             let text = notes
@@ -13392,6 +13488,8 @@ mod daemon_tests {
                     routine: None,
                     skip_judgment: false,
                     watch_wake: false,
+                    goes_on: false,
+                    part_of: None,
                 });
                 saved.turn = Some(saved_turn("이어가", TurnOrigin::user(), 1, 0));
             });
@@ -14394,7 +14492,7 @@ mod daemon_tests {
                 from: asker.clone(),
                 ..TurnOrigin::default()
             };
-            let turn = targeting::inherit_origin(Some(&TurnOrigin::user()), asked);
+            let turn = targeting::told_origin(Some(&TurnOrigin::user()), None, asked, &speaker);
             set_origin(&speaker, turn.clone());
             // 빵셔틀 answered and also ran `crew tell` back with "보".
             defer_tell(&speaker, &asker, &speaker, "보", None);
@@ -14539,7 +14637,7 @@ mod daemon_tests {
             };
             set_origin(
                 &speaker,
-                targeting::inherit_origin(Some(&TurnOrigin::user()), asked),
+                targeting::told_origin(Some(&TurnOrigin::user()), None, asked, &speaker),
             );
             enqueue_handoff(&asker, &speaker, "가위로 낼까요?", None);
             wind_up_turn(&speaker);
@@ -17430,6 +17528,8 @@ esac; done ;; esac"#
                     routine: None,
                     skip_judgment: false,
                     watch_wake: false,
+                    goes_on: false,
+                    part_of: None,
                 });
             });
             // A line marked waiting with the bot's reply below it, then one
@@ -20445,6 +20545,8 @@ fi"#,
                         routine: None,
                         skip_judgment: false,
                         watch_wake: false,
+                        goes_on: false,
+                        part_of: None,
                     });
                 });
                 row.id
@@ -22837,7 +22939,8 @@ esac
             tell_agent(&worker, &other, "리뷰해 주세요").unwrap();
             says(&worker, "리뷰를 맡겼어요");
             answers(&worker);
-            assert_eq!(rows_from(&lead, &worker), [(MessageKind::Handoff, "리뷰를 맡겼어요".into())]);
+            // The review was asked for the lead's work, so this is not its result.
+            assert_eq!(rows_from(&lead, &worker), [(MessageKind::Progress, "리뷰를 맡겼어요".into())]);
             assert_eq!(waiting_texts(&lead).len(), 1);
             assert_eq!(rows_from(&other, &worker).len(), 1);
 
@@ -27993,7 +28096,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
     }
 
     /// The daemon goes down and the next one reads its files. No turn starts.
-    fn restart(bots: &[&String]) {
+    pub(super) fn restart(bots: &[&String]) {
         for id in bots {
             pending_handoffs().lock().unwrap().remove(*id);
             clear_inbox(id);

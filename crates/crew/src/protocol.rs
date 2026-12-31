@@ -2548,7 +2548,8 @@ pub fn handoff_envelope(from: &str, text: &str) -> String {
 }
 
 /// A teammate's reply that is not its result: the turn ended with background
-/// work still running, and the result comes later as a handoff.
+/// work still running, or with a bot it asked yet to answer, and the result
+/// comes later as a handoff.
 pub fn progress_envelope(from: &str, text: &str) -> String {
     let from = from.trim();
     let from = if from.is_empty() { "user" } else { from };
