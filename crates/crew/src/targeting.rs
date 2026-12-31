@@ -30,6 +30,14 @@ pub struct TurnOrigin {
     /// user, or for nobody. That work may be part of another bot's in turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part_of: Option<Box<TurnOrigin>>,
+    /// When `reply_agent` asked, in Unix milliseconds: a stop of the user's
+    /// after that is about this work too. 0 when it is not known.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub asked_at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// The longest chain of askers a turn carries. It is saved, nested, in JSON,
@@ -64,6 +72,7 @@ impl TurnOrigin {
             goes_on: self.part_of.is_some(),
             reply_agent: self.part_of.as_ref().and_then(|work| work.reply_agent.clone()),
             part_of: self.part_of.as_ref().and_then(|work| work.part_of.clone()),
+            asked_at: self.part_of.as_ref().map_or(0, |work| work.asked_at),
             ..Self::default()
         }
     }

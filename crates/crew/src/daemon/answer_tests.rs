@@ -294,7 +294,7 @@ fn an_answer_that_will_not_come_wakes_the_bot_that_asked() {
                     "stopped" => {
                         starts(&c);
                         interrupt_turn(&c).unwrap();
-                        why = "봇의 턴이 중단됐어요.";
+                        why = "사용자가 봇의 턴을 중단했어요.";
                     }
                     "failed" => {
                         print(&c, &[json!({"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"result":"boom"})]);
@@ -325,7 +325,7 @@ fn an_answer_that_will_not_come_wakes_the_bot_that_asked() {
                         answers(&c, "d에게 답");
                         gets(&d, "d에게 답");
                         answers(&d, "받았어요");
-                        why = "봇의 턴이 중단됐어요.";
+                        why = "봇의 턴을 중단했어요.";
                     }
                     _ => {}
                 }
@@ -345,6 +345,162 @@ fn an_answer_that_will_not_come_wakes_the_bot_that_asked() {
                 assert!(!waits(&a, &b), "{how}: a still waits");
                 assert!(!for_bot || !waits(&b, &c), "{how}: b still waits");
                 part(&[&a, &b, &c, &d]);
+            });
+        }
+    }
+}
+
+/// The user had a stop all of it, and it tells b and c so, one after the other.
+/// c's stop still tells b that no answer comes, once, and not to go on with
+/// work it was told to stop.
+#[test]
+fn a_stop_passed_down_does_not_set_the_middle_going_again() {
+    // Where b is with that line when its own stop comes after c's.
+    for order in ["b first", "c first, b done", "c first, b on it", "c first, b silent"] {
+        paths::testing::with_home("answers-stop-all", || {
+            let (_over, [a, b, c]) = team(["a", "b", "c"]);
+            tell_agent(&a, &b, "b의 일").unwrap();
+            gets(&b, "b의 일");
+            asks(&b, &[(&c, "c에게 물음")], "물어봤어요");
+            gets(&a, "물어봤어요");
+            answers(&a, "기다릴게요");
+            gets(&c, "c에게 물음");
+            starts(&c);
+            wait_idle(&a);
+            wait_idle(&b);
+            let no_answer = || {
+                let told = gets(&b, "답을 받을 수 없어요");
+                assert!(told.contains(&format!("{} 봇의 턴을 중단했어요.", crate::ko_particle::subject(&a))), "{told}");
+                assert!(told.contains("If you were told since then to stop that work"), "{told}");
+            };
+            let stop = |id: &String| {
+                tell_with(&a, id, "멈춰 주세요", true).unwrap();
+                gets(id, "멈춰 주세요");
+            };
+            let expected: &[&str] = match order {
+                "b first" => {
+                    stop(&b);
+                    answers(&b, "b 멈췄어요");
+                    wait_idle(&b);
+                    stop(&c);
+                    no_answer();
+                    answers(&b, "멈춘 그대로예요");
+                    &["b의 일", "멈춰 주세요", "답을 받을 수 없어요"]
+                }
+                _ => {
+                    stop(&c);
+                    no_answer();
+                    match order {
+                        "c first, b done" => {
+                            answers(&b, "c 없이 할게요");
+                            wait_idle(&b);
+                        }
+                        "c first, b on it" => starts(&b),
+                        _ => {}
+                    }
+                    stop(&b);
+                    answers(&b, "b 멈췄어요");
+                    // It had not begun on the line: that goes again, after.
+                    if order == "c first, b silent" {
+                        eventually(SOON, "the line was lost", || heard(&b, "답을 받을 수 없어요") == 2);
+                        answers(&b, "멈춘 그대로예요");
+                        &["b의 일", "답을 받을 수 없어요", "멈춰 주세요", "답을 받을 수 없어요"]
+                    } else {
+                        &["b의 일", "답을 받을 수 없어요", "멈춰 주세요"]
+                    }
+                }
+            };
+            answers(&c, "c 멈췄어요");
+            eventually(SOON, "a did not hear both stopped", || {
+                if agent_busy(&a).unwrap() && prompts_of(&a).len() > assistant_texts(&a).len() {
+                    print(&a, &reply(&format!("네 {}", prompts_of(&a).len())));
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                heard(&a, "c 멈췄어요") == 1 && !agent_busy(&a).unwrap()
+            });
+            nothing_runs(&[&a, &b, &c]);
+            let got = prompts_of(&b);
+            assert_eq!(got.len(), expected.len(), "{order}: {got:#?}");
+            for (prompt, what) in got.iter().zip(expected) {
+                assert!(prompt.contains(what), "{order}: expected {what:?}, got {prompt}");
+            }
+            part(&[&a, &b, &c]);
+        });
+    }
+}
+
+/// The user stopped b, idle after it asked or still in the turn that asked.
+/// That c will not answer does not start b again: it reads so with its next
+/// message. c's own answer still wakes it, as any answer to a bot does.
+#[test]
+fn work_the_user_stopped_is_not_set_going_by_a_lost_answer() {
+    for in_turn in [false, true] {
+        for how in ["stopped", "failed", "silent", "removed", "answered"] {
+            paths::testing::with_home("answers-user-stop", || {
+                let (_over, [a, b, c]) = team(["a", "b", "c"]);
+                tell_agent(&a, &b, "b의 일").unwrap();
+                gets(&b, "b의 일");
+                if in_turn {
+                    starts(&b);
+                    tell_agent(&b, &c, "c에게 물음").unwrap();
+                } else {
+                    asks(&b, &[(&c, "c에게 물음")], "물어봤어요");
+                    gets(&a, "물어봤어요");
+                    answers(&a, "기다릴게요");
+                    wait_idle(&a);
+                    wait_idle(&b);
+                    gets(&c, "c에게 물음");
+                }
+                interrupt_turn(&b).unwrap();
+                wait_idle(&b);
+                gets(&c, "c에게 물음");
+                let line = match how {
+                    "stopped" => {
+                        starts(&c);
+                        interrupt_turn(&c).unwrap();
+                        "사용자가 봇의 턴을 중단했어요."
+                    }
+                    "failed" => {
+                        print(&c, &[json!({"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"result":"boom"})]);
+                        "답 없이 실패했어요: boom"
+                    }
+                    "silent" => {
+                        let [init, _, _] = reply("");
+                        print(&c, &[init, json!({"type":"result","subtype":"success","result":""})]);
+                        "봇이 아무 말 없이 턴을 끝냈어요."
+                    }
+                    "removed" => {
+                        remove_agent(&c).unwrap();
+                        "봇이 삭제됐어요."
+                    }
+                    _ => {
+                        answers(&c, "c의 답");
+                        "c의 답"
+                    }
+                };
+                if how == "answered" {
+                    let woken = gets(&b, line);
+                    assert!(woken.contains(&format!("[crew handoff from:{c}]")) && !woken.contains("finish"), "{woken}");
+                    answers(&b, "c가 답했어요");
+                    gets(&a, "c가 답했어요");
+                    answers(&a, "네");
+                    nothing_runs(&[&a, &b, &c]);
+                } else {
+                    eventually(SOON, "b's chat does not say so", || {
+                        crate::transcript::messages(&b).iter().any(|m| m.text.contains(line))
+                    });
+                    std::thread::sleep(Duration::from_millis(500));
+                    assert_eq!(prompts_of(&b).len(), 1, "{how}, in turn {in_turn}: b was started again");
+                    assert!(!waits(&a, &b), "{how}: a waits on what was stopped");
+                    send_agent(&b, "다음 말").unwrap();
+                    let next = gets(&b, "다음 말");
+                    assert!(next.contains(line), "{how}: {next}");
+                    assert!(!next.contains("finish it"), "{how}: {next}");
+                    answers(&b, "알겠어요");
+                    wait_idle(&b);
+                    assert_eq!(prompts_of(&b).len(), 2, "{how}");
+                }
+                part(&[&a, &b, &c]);
             });
         }
     }
@@ -455,6 +611,8 @@ fn a_restart_keeps_where_the_answer_goes() {
         // It waits in c's inbox.
         headless_working(&c, true);
         let (tell, _) = post_tell(&b, &c, "c에게 물음", Some(up.clone()));
+        let asked = TurnOrigin { asked_at: tell.origin.asked_at, ..asked };
+        assert!(asked.asked_at > 0);
         assert_eq!(tell.origin, asked);
         submit_delivery(&c, &tell.text, true, tell.msg_id, tell.origin).unwrap();
         // c's earlier answer waits in b's.

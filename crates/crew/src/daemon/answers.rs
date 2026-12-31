@@ -130,7 +130,8 @@ fn owes_up(id: &str, origin: &TurnOrigin) -> bool {
 }
 
 pub(super) enum Lost {
-    Stopped,
+    /// By this bot, or by "user". None when that is not known.
+    Stopped(Option<String>),
     Unheard,
     Silent,
     Cancelled,
@@ -138,10 +139,18 @@ pub(super) enum Lost {
 }
 
 impl Lost {
-    pub(super) fn why(self) -> &'static str {
-        match (self, paths::locale() == "en") {
-            (Lost::Stopped, false) => "봇의 턴이 중단됐어요.",
-            (Lost::Stopped, true) => "The bot's turn was stopped.",
+    pub(super) fn why(self) -> String {
+        let why = match (self, paths::locale() == "en") {
+            (Lost::Stopped(Some(by)), en) => {
+                return match (by.as_str(), en) {
+                    ("user", false) => "사용자가 봇의 턴을 중단했어요.".into(),
+                    ("user", true) => "The user stopped the bot's turn.".into(),
+                    (by, false) => format!("{} 봇의 턴을 중단했어요.", crate::ko_particle::subject(&bot_name(by))),
+                    (by, true) => format!("{} stopped the bot's turn.", bot_name(by)),
+                }
+            }
+            (Lost::Stopped(None), false) => "봇의 턴이 중단됐어요.",
+            (Lost::Stopped(None), true) => "The bot's turn was stopped.",
             (Lost::Unheard, _) => unheard_line(),
             (Lost::Silent, false) => "봇이 아무 말 없이 턴을 끝냈어요.",
             (Lost::Silent, true) => "The bot ended its turn with nothing said.",
@@ -149,7 +158,8 @@ impl Lost {
             (Lost::Cancelled, true) => "The waiting message was cancelled.",
             (Lost::GaveUp, false) => "Crew가 자주 종료되어 봇의 작업을 재개하지 않았어요.",
             (Lost::GaveUp, true) => "Crew shut down too often, so the bot's work was not resumed.",
-        }
+        };
+        why.into()
     }
 }
 
@@ -162,16 +172,46 @@ fn lost_line(name: &str, why: &str) -> String {
 }
 
 /// `bot`, called `name`, will not answer `origin`. The bot that asked it goes
-/// on with the work it asked for.
+/// on with the work it asked for, or reads so with its next prompt when the
+/// user stopped it since.
 pub(super) fn lost(bot: &str, name: &str, origin: &TurnOrigin, why: &str) {
     if !owes_up(bot, origin) {
         return;
     }
-    wake_without(bot, origin, &lost_line(name, why));
+    let line = lost_line(name, why);
+    if wake_without(bot, origin, &line) {
+        return;
+    }
+    let Some(asker) = targeting::waiting_asker(origin, bot).filter(|asker| known_agent(asker) && !is_closing(asker)) else {
+        return;
+    };
+    let row = crate::transcript::push_system(&asker, "crew", &line, asked_by(&origin.answered_by(bot), &asker));
+    enqueue_fyi(&asker, "crew", &line, Some(&row.id));
+}
+
+/// The user stopped the bot that asked `origin` of `bot`, after it asked. A
+/// line of Crew's must not start it again: what it was on is stopped as well.
+pub(super) fn asker_stopped(bot: &str, origin: &TurnOrigin) -> bool {
+    targeting::waiting_asker(origin, bot)
+        .and_then(|asker| load_waits(&asker).user_stop)
+        .is_some_and(|stop| origin.asked_at <= stop)
+}
+
+/// The user stops `id` now. Noted once the tells its turn ran are out, so
+/// they count as asked before it. Only when it waits on one for another bot's
+/// work: nothing else asks.
+pub(super) fn note_user_stop(id: &str) {
+    let waits = |origin: &TurnOrigin| origin.askers().windows(2).any(|pair| pair[0] == id);
+    if !owing().iter().any(|(_, origin, _)| waits(origin)) {
+        return;
+    }
+    let now = now_ms_u64();
+    update_waits(id, |saved| saved.user_stop = Some(now));
 }
 
 /// Wake the bot that asked `origin` of `bot` with `line`, in place of the
-/// answer. False when it asked for nobody: it is not woken for that.
+/// answer. False when it is not woken: it asked for nobody but the user, or
+/// the user stopped it since.
 pub(super) fn wake_without(bot: &str, origin: &TurnOrigin, line: &str) -> bool {
     let Some(asker) = targeting::waiting_asker(origin, bot) else {
         return false;
@@ -179,13 +219,13 @@ pub(super) fn wake_without(bot: &str, origin: &TurnOrigin, line: &str) -> bool {
     let Some(up) = origin.part_of.as_ref().and_then(|work| work.reply_agent.as_deref()) else {
         return false;
     };
-    if !known_agent(&asker) || is_closing(&asker) {
+    if !known_agent(&asker) || is_closing(&asker) || asker_stopped(bot, origin) {
         return false;
     }
     let wake = origin.answered_by(bot);
     let row = crate::transcript::push_system(&asker, "crew", line, asked_by(&wake, &asker));
     let text = crate::protocol::system_envelope(&format!(
-        "{line}\n\nYou asked @{bot} this for work of @{up}'s, and no answer comes. Go on with what you have and finish that work. Do not ask @{bot} the same again unless it is needed. Your reply goes to @{up}."
+        "{line}\n\nYou asked @{bot} this for work of @{up}'s, and no answer comes. If you were told since then to stop that work, to put it off or to cancel it, do not go on with it: only say so in one short line. Otherwise go on with what you have and finish it, and do not ask @{bot} the same again unless it is needed. Your reply goes to @{up}."
     ));
     if submit_delivery(&asker, &text, true, Some(row.id.clone()), wake.clone()).is_err() {
         // Still starting up: it goes with what else waits then.
@@ -221,7 +261,7 @@ pub(super) fn cut_off_for_good(id: &str, was: Option<TurnOrigin>, by: Option<&st
     let why = why.why();
     for origin in gone {
         if targeting::waiting_asker(&origin, id).as_deref() != by {
-            lost(id, &bot_name(id), &origin, why);
+            lost(id, &bot_name(id), &origin, &why);
         }
     }
 }

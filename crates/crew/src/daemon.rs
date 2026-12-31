@@ -1192,12 +1192,12 @@ fn interrupt_turn(id: &str) -> anyhow::Result<()> {
 /// `by_user`: the user stopped the turn, which closes its question cards. A
 /// teammate's stop, or a message of the user's that cuts in, leaves them open.
 fn halt_turn(id: &str, by_user: bool) -> anyhow::Result<()> {
-    halt_turn_as(id, by_user, None, GiveBack::Parked).map(|_| ())
+    halt_turn_as(id, by_user, by_user.then_some("user"), GiveBack::Parked).map(|_| ())
 }
 
 /// `halt_turn`. `back`: how a prompt the CLI never answered goes back, at once
 /// for a message of the user's that cuts in to take along. True when one did.
-/// `by`: the bot that stops it, when one does.
+/// `by`: the bot that stops it, or "user". None when that is not known.
 fn halt_turn_as(id: &str, by_user: bool, by: Option<&str>, back: GiveBack) -> anyhow::Result<bool> {
     // The owner stopped a teammate's job: they hear it is over, and its
     // prompt does not come back parked at the front of the line. It was
@@ -1210,6 +1210,9 @@ fn halt_turn_as(id: &str, by_user: bool, by: Option<&str>, back: GiveBack) -> an
     // Cleared before the prompt is put back, so the copy on those lines is
     // the one that runs when they eventually go out.
     clear_serial_after(id);
+    if by_user && back == GiveBack::Parked {
+        answers::note_user_stop(id);
+    }
     let owed = answers::owed_up(id);
     take_wake(id);
     if crate::owed_work::halted(id, by_user && back != GiveBack::AtOnce) {
@@ -1235,7 +1238,7 @@ fn halt_turn_as(id: &str, by_user: bool, by: Option<&str>, back: GiveBack) -> an
     finish_halted_turn(id, by_user);
     // A prompt that goes again by itself still brings its answer.
     if !gave_back || back == GiveBack::Parked {
-        answers::cut_off_for_good(id, owed, by, answers::Lost::Stopped);
+        answers::cut_off_for_good(id, owed, by, answers::Lost::Stopped(by.map(str::to_string)));
     }
     sync_waiting();
     Ok(gave_back)
@@ -5091,7 +5094,7 @@ fn cancel_queued(id: &str, msg_id: &str) -> anyhow::Result<()> {
     crate::transcript::remove_row(id, msg_id);
     forget_wait(id, msg_id);
     release(item.then);
-    answers::lost(id, &bot_name(id), &item.origin, answers::Lost::Cancelled.why());
+    answers::lost(id, &bot_name(id), &item.origin, &answers::Lost::Cancelled.why());
     Ok(())
 }
 
@@ -5222,7 +5225,7 @@ fn send_queued_now(id: &str, msg_id: &str) -> anyhow::Result<()> {
     let busy = agent_busy(id).and_then(|busy| {
         if busy && is_headless(id) {
             let left_open = let_go_asks(id);
-            halt_turn_as(id, false, None, GiveBack::InTurn)?;
+            halt_turn_as(id, false, Some("user"), GiveBack::InTurn)?;
             note_cards_left_open(id, &left_open);
             agent_busy(id)
         } else {
@@ -5639,7 +5642,6 @@ fn run_chain(mut chain: VecDeque<SerialJob>) -> Vec<Unsent> {
 }
 
 /// A `crew tell` the bot got "ok" for, that did not go after all.
-#[derive(PartialEq)]
 struct Unsent {
     from: String,
     to: String,
@@ -5651,6 +5653,12 @@ struct Unsent {
 }
 
 impl Unsent {
+    /// One line says both: the same bots and reason, for the same work.
+    fn said_with(&self, other: &Unsent) -> bool {
+        (&self.from, &self.to, &self.name, &self.why) == (&other.from, &other.to, &other.name, &other.why)
+            && self.origin.askers() == other.origin.askers()
+    }
+
     fn new(from: &str, to: &str, err: &anyhow::Error, origin: TurnOrigin) -> Self {
         let removed = !known_agent(to)
             && crate::remote::split_id(to).is_none()
@@ -5672,7 +5680,7 @@ impl Unsent {
 fn undelivered(tells: impl IntoIterator<Item = Unsent>) {
     let mut counted: Vec<(Unsent, usize)> = Vec::new();
     for tell in tells {
-        match counted.iter_mut().find(|(seen, _)| *seen == tell) {
+        match counted.iter_mut().find(|(seen, _)| seen.said_with(&tell)) {
             Some((_, n)) => *n += 1,
             None => counted.push((tell, 1)),
         }
@@ -6589,6 +6597,9 @@ struct AgentWaits {
     /// None in a file from a Crew that did not write it (`gone_with_a_stop`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stopped: Option<u64>,
+    /// When the user last stopped the bot, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user_stop: Option<u64>,
     #[serde(default)]
     parked: Vec<String>,
     #[serde(default)]
@@ -6758,6 +6769,8 @@ struct SavedTell {
     goes_on: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     part_of: Option<Box<TurnOrigin>>,
+    #[serde(default)]
+    asked_at: u64,
 }
 
 impl SavedTell {
@@ -6771,6 +6784,7 @@ impl SavedTell {
             watch_wake: self.watch_wake,
             goes_on: self.goes_on,
             part_of: self.part_of.clone(),
+            asked_at: self.asked_at,
             ..TurnOrigin::default()
         }
     }
@@ -6846,6 +6860,7 @@ fn store_waits(id: &str, saved: &AgentWaits) -> bool {
         && saved.fyis.is_empty()
         && saved.held.is_empty()
         && saved.wakes.is_empty()
+        && saved.user_stop.is_none()
         && saved.watch.is_none()
         && saved.task.is_none();
     if empty {
@@ -7047,6 +7062,7 @@ fn remember_tell_since(id: &str, item: &PendingDelivery, epoch: u64, front: bool
             watch_wake: item.origin.watch_wake,
             goes_on: item.origin.goes_on,
             part_of: item.origin.part_of.clone(),
+            asked_at: item.origin.asked_at,
         };
         let at = if front { 0 } else { saved.tells.len() };
         saved.tells.insert(at, tell);
@@ -7208,7 +7224,7 @@ fn resumed_turn(id: &str, agent_cfg: &AgentConfig, current: u64) -> Option<Pendi
         }
         if turn.resumes >= MAX_TURN_RESUMES {
             crate::transcript::push_system(id, "crew", gave_up_line(&locale), None);
-            answers::lost(id, &bot_name(id), &turn.origin, answers::Lost::GaveUp.why());
+            answers::lost(id, &bot_name(id), &turn.origin, &answers::Lost::GaveUp.why());
         }
         return None;
     }
@@ -10093,7 +10109,7 @@ fn apply_user_interrupt(
         UserSendAction::Stop => interrupt_turn(id)?,
         UserSendAction::Redirect => {
             let left_open = let_go_asks(id);
-            gave_back = halt_turn_as(id, false, None, GiveBack::AtOnce)?;
+            gave_back = halt_turn_as(id, false, Some("user"), GiveBack::AtOnce)?;
             note_cards_left_open(id, &left_open);
         }
         UserSendAction::Start => {}
@@ -10791,7 +10807,10 @@ fn post_tell(
     origin: Option<TurnOrigin>,
 ) -> (PendingDelivery, Option<TurnOrigin>) {
     let parent = origin.or_else(|| get_origin(from));
-    let origin = tell_origin(from, to, text, parent.as_ref());
+    let mut origin = tell_origin(from, to, text, parent.as_ref());
+    if origin.reply_agent.as_deref() == Some(from) {
+        origin.asked_at = now_ms_u64();
+    }
     let msg = match take_shown_as(to, text) {
         Some(line) => crate::transcript::push_tell_line(to, &line),
         None => crate::transcript::push_system(to, from, text, asked_by(&origin, to)),
@@ -12948,6 +12967,7 @@ fn continued_origin(prev: &TurnOrigin, id: &str) -> Option<TurnOrigin> {
         wake_spent: crate::remote::is_remote(&asker),
         goes_on: prev.goes_on,
         part_of: prev.part_of.clone(),
+        asked_at: prev.asked_at,
         ..TurnOrigin::default()
     })
 }
@@ -13109,6 +13129,7 @@ fn wake_asker(id: &str) {
 
 fn wake_asker_inner(id: &str) {
     let owed = answers::owed_up(id);
+    let stopped = owed.as_ref().is_some_and(|owed| answers::asker_stopped(id, owed));
     let Some((asker, wake)) = take_wake(id) else {
         return;
     };
@@ -13116,8 +13137,9 @@ fn wake_asker_inner(id: &str) {
         return;
     }
     // A failed turn left the asker a line, for its next prompt. It is not
-    // woken for it, unless another bot waits on what it asked.
-    if turn_failed(id) && owed.is_none() {
+    // woken for it, unless another bot waits on what it asked and the user
+    // has not stopped it.
+    if turn_failed(id) && (owed.is_none() || stopped) {
         return;
     }
     // It also ran `crew tell` back. That tell is the one turn the asker gets,
@@ -13142,7 +13164,7 @@ fn wake_asker_inner(id: &str) {
             if notes.is_empty() {
                 // The rest of its work still brings an answer.
                 if let Some(owed) = owed.filter(|_| !working_for(id, &asker)) {
-                    answers::lost(id, &bot_name(id), &owed, answers::Lost::Silent.why());
+                    answers::lost(id, &bot_name(id), &owed, &answers::Lost::Silent.why());
                 }
                 return;
             }
@@ -13490,6 +13512,7 @@ mod daemon_tests {
                     watch_wake: false,
                     goes_on: false,
                     part_of: None,
+                    asked_at: 0,
                 });
                 saved.turn = Some(saved_turn("이어가", TurnOrigin::user(), 1, 0));
             });
@@ -17530,6 +17553,7 @@ esac; done ;; esac"#
                     watch_wake: false,
                     goes_on: false,
                     part_of: None,
+                    asked_at: 0,
                 });
             });
             // A line marked waiting with the bot's reply below it, then one
@@ -20547,6 +20571,7 @@ fi"#,
                         watch_wake: false,
                         goes_on: false,
                         part_of: None,
+                        asked_at: 0,
                     });
                 });
                 row.id
@@ -20627,16 +20652,22 @@ fi"#,
             hand_off_choice(&bot, &row, &helper, "").unwrap();
             assert_eq!(card().declined, None);
             // Read first: one still in line is just taken out of it.
-            wait_idle(&helper);
+            eventually(Duration::from_secs(10), "the helper never read it", || {
+                inbox_is_empty(&helper) && !agent_busy(&helper).unwrap()
+            });
             hand_off_choice(&bot, &row, "", "").unwrap();
             assert_eq!(card().handed_to, None);
             assert!(crate::transcript::has_pending_choice(&bot));
             assert!(heard("took back"), "the helper was not told");
             assert!(answer_as(&helper, &choice_id, &["A".into()], &[], None).is_err());
 
-            // Handed again, and the user answers it themselves.
+            // Handed again, and the user answers it themselves. The helper
+            // rests a moment between two turns: the question it has not read
+            // by then waits in its inbox.
             hand_off_choice(&bot, &row, &helper, "").unwrap();
-            wait_idle(&helper);
+            eventually(Duration::from_secs(10), "the helper never read it", || {
+                inbox_is_empty(&helper) && !agent_busy(&helper).unwrap()
+            });
             answer_choice(&bot, &row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
             let done = card();
             assert_eq!(done.handed_to, None);
