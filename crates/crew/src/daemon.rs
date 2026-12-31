@@ -25900,7 +25900,11 @@ done
                 "no line in the chat"
             );
             assert!(assistant_texts(&bot)[1].ends_with(&format!("from {}", pids[1])));
-            // Idle: right away. Then the limit.
+            // Idle: right away. Then the limit. A bot shows idle a moment
+            // before the thread of its last turn is through, and until then a
+            // reconnect waits.
+            let session = headless_of(&bot).unwrap();
+            eventually(Duration::from_secs(5), "the turn never let go", || !headless::turn_busy(&session));
             let Event::Reconnecting { now, .. } = request_reconnect(&bot).unwrap() else { panic!() };
             assert!(now);
             wait_idle(&bot);
