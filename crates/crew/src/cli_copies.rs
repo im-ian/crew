@@ -87,6 +87,14 @@ fn told() -> &'static Mutex<HashMap<(String, Kind), u64>> {
     TOLD.get_or_init(Mutex::default)
 }
 
+/// The session no longer holds what it was told, and no note said so: the
+/// next one is not to pass for the same news.
+pub fn untell(agent: &str, kind: Kind) {
+    if let Ok(mut told) = told().lock() {
+        told.remove(&(agent.to_string(), kind));
+    }
+}
+
 /// What a restart finds: the copies, and nothing of what they were.
 #[cfg(test)]
 pub fn forget_told() {
