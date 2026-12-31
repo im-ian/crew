@@ -161,7 +161,7 @@ describe("a queued answer", () => {
     expect(host?.querySelector(".queue-wait")).toBeNull();
     const cardEl = host?.querySelector(".choice-card");
     expect(cardEl).toBeTruthy();
-    expect(cardEl?.classList.contains("is-folded")).toBe(false);
+    expect(cardEl?.classList.contains("is-folded")).toBe(true);
     expect(cardEl?.textContent).toContain("이대로 머지할까요?");
     expect(cardEl?.textContent).toContain("진행 중인 작업이 완료되면 질문 카드를 확인할게요.");
     expect(cardEl?.textContent).toContain("수정");

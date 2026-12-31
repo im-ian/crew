@@ -14805,9 +14805,17 @@ textarea.answer-long {
 .choice-card.is-folded .choice-fold-body { grid-template-rows: 0fr; }
 .choice-fold-inner { min-height: 0; overflow: hidden; }
 .choice-card.is-foldable:not(.is-folded) .choice-fold { border-bottom: 1px solid var(--line); }
+/* The line of an answer that waits stays under the fold, folded or not. */
+.choice-fold-tail {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.22s var(--ease-out);
+}
+.choice-fold-tail > div { min-height: 0; overflow: hidden; }
+.choice-fold-tail.is-leaving { grid-template-rows: 0fr; }
 .choice-fold-plain { display: contents; }
 @media (prefers-reduced-motion: reduce) {
-  .choice-fold-body, .choice-fold-chev { transition: none; }
+  .choice-fold-body, .choice-fold-tail, .choice-fold-chev { transition: none; }
 }
 
 /* The held line's main button: send the answer now. */
