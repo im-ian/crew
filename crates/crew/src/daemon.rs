@@ -22508,6 +22508,13 @@ esac
             let call = turn("열하나");
             assert!(whole(&call) && !call.contains("웹 규칙 00"), "{call}");
             assert!(call.contains("former group (web) no longer applies"), "{call}");
+            assert!(silent(&turn("열둘")));
+
+            // Into a group from none: its rules come with the teammates.
+            crate::groups::save(&[group_of_bots("g2", "web", &[&bot, &mate])]).unwrap();
+            let call = turn("열셋");
+            assert!(whole(&call) && call.contains("웹 규칙 00") && call.contains("웹 새 줄"), "{call}");
+            assert!(!call.contains("former group"), "{call}");
             for id in [&bot, &mate] {
                 remove_agent(id).unwrap();
             }

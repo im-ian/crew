@@ -758,6 +758,12 @@ fn shared_delta_note(held: &SharedSeen, now: &SharedSeen) -> Option<String> {
         let changed = changed_lines(&hidden(before), &hidden(after))?;
         Some(if changed.is_empty() { changed } else { format!("\n{title}{changed}") })
     };
+    // Another group than the one held, or a first one: its notes are all news,
+    // and only the whole note carries them.
+    let group_of = |seen: &SharedSeen| seen.group.as_ref().map(|group| group.id.clone());
+    if group_of(held) != group_of(now) {
+        return None;
+    }
     let mut parts = part("Your name, teammates and Crew's rules:", &held.crew, &now.crew)?;
     parts.push_str(&part("# Notes", &held.notes, &now.notes)?);
     if let (Some(before), Some(after)) = (&held.group, &now.group) {
