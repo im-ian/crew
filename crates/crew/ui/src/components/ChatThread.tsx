@@ -508,10 +508,9 @@ function ChatThreadView({
   const latestForward = useRef({ messages, onForward });
   latestForward.current = { messages, onForward };
   const forwardChat = onForward && selectedKind === "agent" ? selected : null;
-  const unfinished =
-    streaming && lastVisible?.role === "assistant" && !typingFrom.has(lastVisible.from)
-      ? lastVisible.id
-      : null;
+  // The last reply of a turn still running can grow, even when the wait dots
+  // have a row of their own under it.
+  const unfinished = streaming && lastVisible?.role === "assistant" ? lastVisible.id : null;
   const forwarding = useMemo(
     () =>
       forwardChat

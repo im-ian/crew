@@ -46,6 +46,7 @@ describe("waitingEdit", () => {
     const text = "[crew reply:m1 from:bot-a]\n앞서 한 말\n\n고친 문장";
     expect(waitingEdit(text, [{ id: "bot-a", name: "에이" } as never], t)).toEqual({
       body: "고친 문장",
+      forwards: [],
       replies: [{ id: "m1", from: "bot-a", who: "에이", text: "앞서 한 말" }],
     });
   });
@@ -57,7 +58,7 @@ describe("waitingEdit", () => {
   });
 
   it("leaves a line with no quote as its own text", () => {
-    expect(waitingEdit("그냥", [], t)).toEqual({ body: "그냥", replies: [] });
+    expect(waitingEdit("그냥", [], t)).toEqual({ body: "그냥", forwards: [], replies: [] });
   });
 });
 
@@ -67,6 +68,7 @@ describe("waitingEdit of several quotes", () => {
     const text = "[crew reply:m1 from:user part]\n가\n\n나\n[/crew reply]\n[crew reply:pic-1 from:picture]\n/a.png\n\n고친 문장";
     expect(waitingEdit(text, [], t)).toEqual({
       body: "고친 문장",
+      forwards: [],
       replies: [
         { id: "m1", from: "user", who: "나", text: "가\n\n나", partial: true },
         { id: "pic-1", from: "picture", who: "", text: "/a.png" },
@@ -81,6 +83,7 @@ describe("waitingEdit of a reply to a picture", () => {
     const text = "[crew reply:pic-1 from:picture]\n/Users/me/a.png\n\n여기 고쳐 줘";
     expect(waitingEdit(text, [], t)).toEqual({
       body: "여기 고쳐 줘",
+      forwards: [],
       replies: [{ id: "pic-1", from: "picture", who: "", text: "/Users/me/a.png" }],
     });
   });
