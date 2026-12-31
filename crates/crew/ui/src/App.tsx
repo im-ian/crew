@@ -1029,31 +1029,38 @@ export function App() {
             {...waitedChips(id)}
             onClose={onClose}
           />
-          <ChatThread
-            messages={rows ?? []}
+          <ForwardTrail
+            chat={id}
             agents={crew.agents}
-            selected={id}
-            selectedKind="agent"
-            currentAgent={agent}
-            stick={paneStick[slot]}
-            onStick={(stick) =>
-              setPaneStick((cur) => {
-                if (cur[slot] === stick) return cur;
-                const next: [boolean, boolean] = [...cur];
-                next[slot] = stick;
-                return next;
-              })
-            }
-            streaming={paneHot(agent)}
-            onSelectAgent={crew.selectAgent}
-            ready={!!rows}
-            showTools={showTools}
-            lookAtCaret={false}
-            split
-            onBookmark={(msg, on, part) => {
-              if (id) crew.setBookmark(id, msg, on, part);
-            }}
-          />
+            onOpenOrigin={(chat, row) => void crew.openForwardOrigin(chat, row)}
+            onOpenSent={(to, row) => crew.selectAgent(to, row)}
+          >
+            <ChatThread
+              messages={rows ?? []}
+              agents={crew.agents}
+              selected={id}
+              selectedKind="agent"
+              currentAgent={agent}
+              stick={paneStick[slot]}
+              onStick={(stick) =>
+                setPaneStick((cur) => {
+                  if (cur[slot] === stick) return cur;
+                  const next: [boolean, boolean] = [...cur];
+                  next[slot] = stick;
+                  return next;
+                })
+              }
+              streaming={paneHot(agent)}
+              onSelectAgent={crew.selectAgent}
+              ready={!!rows}
+              showTools={showTools}
+              lookAtCaret={false}
+              split
+              onBookmark={(msg, on, part) => {
+                if (id) crew.setBookmark(id, msg, on, part);
+              }}
+            />
+          </ForwardTrail>
         </section>
       );
     }
