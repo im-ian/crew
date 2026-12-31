@@ -28897,6 +28897,11 @@ esac"#,
                 "the watch never reached the disk",
                 || load_waits(&worker).watch.is_some(),
             );
+            // The watch is saved a moment before the turn is over. Going down
+            // in between is another case: the turn itself is sent on then.
+            eventually(Duration::from_secs(5), "the turn never ended", || {
+                load_waits(&worker).turn.is_none()
+            });
             let saved = load_waits(&worker).watch.expect("the watch is on disk");
             assert_eq!(saved.what, ["Watch CI"]);
             assert_eq!(
