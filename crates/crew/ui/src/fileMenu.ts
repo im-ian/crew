@@ -100,8 +100,8 @@ export function fileMenuItems(o: {
   if (o.canAttach) items.push({ type: "sep" }, action(Paperclip, t("fileMenu.attach"), on.attach, { disabled }));
   if (o.lock) {
     const { locked, toggle } = o.lock;
-    // The lock as it is now, as in the picture preview.
-    const icon = locked ? Lock : LockOpen;
+    // What the press does, as every row's icon. The preview's button shows the lock as it is now.
+    const icon = locked ? LockOpen : Lock;
     items.push({ type: "sep" }, action(icon, t(locked ? "fileMenu.unlock" : "fileMenu.lock"), toggle, { disabled }));
   }
   const kept = !!o.lock?.locked;

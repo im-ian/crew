@@ -84,6 +84,9 @@ describe("the icons of the right-click menus", () => {
     expect(seen.get("봇 삭제")).toBe(icons.Trash2);
     expect(seen.get("그룹 삭제")).toBe(icons.Trash2);
     expect(seen.get("봇 보관")).toBe(seen.get("그룹 보관"));
+    // What the press does, not how it is now.
+    expect(seen.get("잠그기")).toBe(icons.Lock);
+    expect(seen.get("잠금 풀기")).toBe(icons.LockOpen);
   });
 
   it("stand before the words, hidden from a screen reader, on a row with a submenu too", () => {
