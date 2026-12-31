@@ -5,6 +5,7 @@ import { loadLocks, setFileLock, useFileLocks } from "../fileLocks";
 import { FILE_TRASHED, LOCKED_FILE, fileAt, fileMenuItems, folderOf } from "../fileMenu";
 import { opensInPanel, type FileTarget } from "../fileRef";
 import { expandHome } from "../homeDir";
+import { Bookmark, BookmarkX, MessageSquareShare, Reply, ThumbsDown, ThumbsUp } from "../icons";
 import { useT } from "../LocaleContext";
 import { fileSrc } from "../transport";
 import { isCrewUpload } from "../uploadGone";
@@ -189,23 +190,24 @@ export function FileMenu({
     const top: MenuEntry[] = [];
     const own = path ? pictureRows.get(row) : undefined;
     if (own) {
-      top.push({ type: "action", label: t("thread.reply"), onClick: run(() => own.reply(path!)) });
+      top.push({ type: "action", icon: Reply, label: t("thread.reply"), onClick: run(() => own.reply(path!)) });
       const mark = own.bookmark(path!);
       if (mark) {
         const label = t(mark.on ? "bookmark.remove" : "bookmark.add");
-        top.push({ type: "action", label, onClick: run(mark.toggle) });
+        top.push({ type: "action", icon: mark.on ? BookmarkX : Bookmark, label, onClick: run(mark.toggle) });
       }
       top.push({ type: "sep" });
     }
     const forward = row.querySelector<HTMLElement>(":scope > .msg-actions .forward-btn");
     if (forward) {
       const label = forward.getAttribute("aria-label") ?? "";
-      top.push({ type: "action", label, onClick: run(() => forward.click()) }, { type: "sep" });
+      top.push({ type: "action", icon: MessageSquareShare, label, onClick: run(() => forward.click()) }, { type: "sep" });
     }
     const thumbs = row.querySelectorAll<HTMLElement>(":scope > .msg-actions .rate-btn");
-    thumbs.forEach((thumb) =>
+    thumbs.forEach((thumb, i) =>
       top.push({
         type: "action",
+        icon: i ? ThumbsDown : ThumbsUp,
         label: thumb.getAttribute("aria-label") ?? "",
         checked: thumb.getAttribute("aria-pressed") === "true",
         onClick: run(() => thumb.click()),

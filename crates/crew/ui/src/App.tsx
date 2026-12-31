@@ -71,7 +71,27 @@ import {
   type PaneWidth,
   type PaneWidths,
 } from "./paneWidth";
-import { X } from "./icons";
+import {
+  Archive,
+  ArrowRight,
+  Columns2,
+  Copy,
+  CopyPlus,
+  Eraser,
+  Globe,
+  Info,
+  MessageSquare,
+  Pencil,
+  Pin,
+  Plus,
+  Rows2,
+  Settings,
+  Star,
+  StarOff,
+  Trash2,
+  Users,
+  X,
+} from "./icons";
 import type { TFn } from "./i18n";
 import { jumpTarget } from "./island";
 import { focusComposerOnTab, isTypingTarget, shortcutId, tabPlace } from "./shortcuts";
@@ -1726,11 +1746,11 @@ export function menuItems(
   const { ctx, groups } = crew;
   if (ctx.kind === "split") {
     const items: MenuEntry[] = [
-      { type: "action", label: t("split.row"), hint: "⌘D", onClick: () => split.split("row") },
-      { type: "action", label: t("split.col"), hint: "⌘⇧D", onClick: () => split.split("col") },
+      { type: "action", icon: Columns2, label: t("split.row"), hint: "⌘D", onClick: () => split.split("row") },
+      { type: "action", icon: Rows2, label: t("split.col"), hint: "⌘⇧D", onClick: () => split.split("col") },
     ];
     if (split.on) {
-      items.push({ type: "sep" }, { type: "action", label: t("split.off"), onClick: split.off });
+      items.push({ type: "sep" }, { type: "action", icon: X, label: t("split.off"), onClick: split.off });
     }
     return items;
   }
@@ -1738,6 +1758,7 @@ export function menuItems(
     return [
       {
         type: "action",
+        icon: Plus,
         label: t("menu.newBot"),
         hint: "⌘N",
         onClick: () => {
@@ -1748,6 +1769,7 @@ export function menuItems(
       { type: "sep" },
       {
         type: "action",
+        icon: Users,
         label: t("menu.newGroup"),
         onClick: () => {
           crew.hideCtx();
@@ -1756,6 +1778,7 @@ export function menuItems(
       },
       {
         type: "action",
+        icon: Globe,
         label: t("menu.addRemote"),
         onClick: () => {
           crew.hideCtx();
@@ -1771,6 +1794,7 @@ export function menuItems(
     if (isMobile()) {
       items.push({
         type: "action",
+        icon: Plus,
         label: t("sidebar.groupNewBot"),
         onClick: () => {
           crew.hideCtx();
@@ -1781,6 +1805,7 @@ export function menuItems(
     items.push(
       {
         type: "action",
+        icon: Pencil,
         label: t("menu.rename"),
         onClick: () => {
           crew.hideCtx();
@@ -1789,6 +1814,7 @@ export function menuItems(
       },
       {
         type: "action",
+        icon: Settings,
         label: t("menu.groupSettings"),
         onClick: () => {
           crew.hideCtx();
@@ -1797,6 +1823,7 @@ export function menuItems(
       },
       {
         type: "action",
+        icon: Archive,
         label: t("menu.archiveGroup"),
         onClick: () => {
           crew.hideCtx();
@@ -1805,6 +1832,7 @@ export function menuItems(
       },
       {
         type: "action",
+        icon: Trash2,
         label: t("menu.deleteGroup"),
         danger: true,
         onClick: () => {
@@ -1822,6 +1850,7 @@ export function menuItems(
     return [
       {
         type: "action",
+        icon: MessageSquare,
         label: t("menu.openChat"),
         onClick: () => {
           crew.hideCtx();
@@ -1830,6 +1859,7 @@ export function menuItems(
       },
       {
         type: "action",
+        icon: Copy,
         label: t("menu.copyMention"),
         onClick: () => {
           crew.hideCtx();
@@ -1845,6 +1875,7 @@ export function menuItems(
     .filter((g) => g.id !== currentGroup)
     .map((g) => ({
       type: "action" as const,
+      icon: null,
       label: g.name,
       onClick: () => {
         crew.hideCtx();
@@ -1854,6 +1885,7 @@ export function menuItems(
   if (currentGroup) {
     moveItems.push({
       type: "action",
+      icon: null,
       label: t("menu.leaveGroup"),
       onClick: () => {
         crew.hideCtx();
@@ -1865,6 +1897,7 @@ export function menuItems(
     // Renamed where it sits in the list, and its settings, without opening its chat first.
     {
       type: "action",
+      icon: Pencil,
       label: t("menu.rename"),
       onClick: () => {
         crew.hideCtx();
@@ -1873,6 +1906,7 @@ export function menuItems(
     },
     {
       type: "action",
+      icon: Info,
       label: t("menu.botInfo"),
       onClick: () => {
         crew.hideCtx();
@@ -1882,6 +1916,7 @@ export function menuItems(
     { type: "sep" },
     {
       type: "action",
+      icon: Eraser,
       label: t("menu.clearChat"),
       onClick: () => {
         crew.hideCtx();
@@ -1890,6 +1925,7 @@ export function menuItems(
     },
     {
       type: "action",
+      icon: CopyPlus,
       label: t("menu.cloneBot"),
       onClick: () => {
         crew.hideCtx();
@@ -1899,10 +1935,11 @@ export function menuItems(
     { type: "sep" },
   ];
   if (moveItems.length) {
-    items.push({ type: "sub", label: t("menu.moveToGroup"), items: moveItems });
+    items.push({ type: "sub", icon: ArrowRight, label: t("menu.moveToGroup"), items: moveItems });
   }
   items.push({
     type: "action",
+    icon: Users,
     label: t("menu.moveToNewGroup"),
     onClick: () => {
       crew.hideCtx();
@@ -1913,6 +1950,7 @@ export function menuItems(
   if (currentGroup) {
     items.push({
       type: "action",
+      icon: leads ? StarOff : Star,
       label: leads ? t("menu.clearLead") : t("menu.makeLead"),
       onClick: () => {
         crew.hideCtx();
@@ -1927,6 +1965,7 @@ export function menuItems(
     const name = crew.agents.find((a) => a.id === id)?.name || id;
     items.push({
       type: "action",
+      icon: Pin,
       label: t("menu.keepSub"),
       onClick: () => {
         crew.hideCtx();
@@ -1941,6 +1980,7 @@ export function menuItems(
     // A sub bot has its own rules for going.
     items.push({
       type: "action",
+      icon: Archive,
       label: t("menu.archiveBot"),
       onClick: () => {
         crew.hideCtx();
@@ -1950,6 +1990,7 @@ export function menuItems(
   }
   items.push({
     type: "action",
+    icon: Trash2,
     label: sub ? t("menu.removeSubNow") : t("menu.deleteBot"),
     danger: true,
     onClick: () => {

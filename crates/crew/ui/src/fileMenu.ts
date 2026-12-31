@@ -1,7 +1,8 @@
 import type { FileState } from "./api";
-import type { MenuEntry } from "./components/ContextMenu";
+import type { MenuEntry, MenuIcon } from "./components/ContextMenu";
 import type { FileTarget } from "./fileRef";
 import type { TFn } from "./i18n";
+import { Copy, ExternalLink, Eye, Folder, Lock, LockOpen, Paperclip, Trash2 } from "./icons";
 
 /** Told when a file went to the Trash, with its path, so a list can strike it. */
 export const FILE_TRASHED = "crew-file-trashed";
@@ -75,8 +76,9 @@ export function fileMenuItems(o: {
 }): MenuEntry[] {
   const { t, on, web } = o;
   const disabled = o.state !== "exists";
-  const action = (label: string, onClick: () => void, more?: { disabled?: boolean; danger?: boolean; title?: string }): MenuEntry => ({
+  const action = (icon: MenuIcon, label: string, onClick: () => void, more?: { disabled?: boolean; danger?: boolean; title?: string }): MenuEntry => ({
     type: "action",
+    icon,
     label,
     onClick,
     ...more,
@@ -84,26 +86,28 @@ export function fileMenuItems(o: {
   const items: MenuEntry[] = [];
   if (o.name) items.push({ type: "label", label: o.name }, { type: "sep" });
   // A phone opens what Crew cannot show in the browser itself.
-  if (o.shows || web) items.push(action(t("fileMenu.open"), on.open, { disabled }));
+  if (o.shows || web) items.push(action(Eye, t("fileMenu.open"), on.open, { disabled }));
   if (!web) {
-    items.push(action(t("fileMenu.openWith"), on.openWith, { disabled }));
-    items.push({ type: "sep" }, action(t("fileMenu.reveal"), on.reveal, { disabled }));
+    items.push(action(ExternalLink, t("fileMenu.openWith"), on.openWith, { disabled }));
+    items.push({ type: "sep" }, action(Folder, t("fileMenu.reveal"), on.reveal, { disabled }));
   }
   items.push(
     { type: "sep" },
-    action(t("fileMenu.copyPath"), on.copyPath),
-    action(t("fileMenu.copyName"), on.copyName),
-    action(t("fileMenu.copyFolder"), on.copyFolder),
+    action(Copy, t("fileMenu.copyPath"), on.copyPath),
+    action(Copy, t("fileMenu.copyName"), on.copyName),
+    action(Copy, t("fileMenu.copyFolder"), on.copyFolder),
   );
-  if (o.canAttach) items.push({ type: "sep" }, action(t("fileMenu.attach"), on.attach, { disabled }));
+  if (o.canAttach) items.push({ type: "sep" }, action(Paperclip, t("fileMenu.attach"), on.attach, { disabled }));
   if (o.lock) {
     const { locked, toggle } = o.lock;
-    items.push({ type: "sep" }, action(t(locked ? "fileMenu.unlock" : "fileMenu.lock"), toggle, { disabled }));
+    // The lock as it is now, as in the picture preview.
+    const icon = locked ? Lock : LockOpen;
+    items.push({ type: "sep" }, action(icon, t(locked ? "fileMenu.unlock" : "fileMenu.lock"), toggle, { disabled }));
   }
   const kept = !!o.lock?.locked;
   items.push(
     { type: "sep" },
-    action(t("fileMenu.trash"), on.trash, {
+    action(Trash2, t("fileMenu.trash"), on.trash, {
       disabled: disabled || kept,
       danger: true,
       ...(kept ? { title: t("fileMenu.trashLocked") } : null),

@@ -1,6 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent } from "react";
 import { Check } from "../icons";
 import { fitAxis, liftBy, MENU_MARGIN } from "../menuFit";
+
+/**
+ * A row's icon, one of `../icons`. Every row says one, so a new row cannot
+ * leave it out. Null is for a list of names to pick from (groups), and then
+ * for every row of that list, so its words start on one line.
+ */
+export type MenuIcon = ComponentType<{ size?: number }> | null;
 
 export type MenuEntry =
   | {
@@ -13,12 +20,12 @@ export type MenuEntry =
       title?: string;
       danger?: boolean;
       disabled?: boolean;
-      icon?: ReactNode;
+      icon: MenuIcon;
       onClick: () => void;
     }
   | { type: "sep" }
   | { type: "label"; label: string }
-  | { type: "sub"; label: string; items: MenuEntry[] };
+  | { type: "sub"; label: string; icon: MenuIcon; items: MenuEntry[] };
 
 type Props = {
   open: boolean;
@@ -152,6 +159,15 @@ function liftSubmenu(e: MouseEvent<HTMLDivElement>) {
   if (lift) nested.style.transform = `translateY(${-lift}px)`;
 }
 
+/** Decoration: the label beside it says the same. */
+function RowIcon({ icon: Glyph }: { icon: MenuIcon }) {
+  return Glyph ? (
+    <span className="ctx-ico" aria-hidden="true">
+      <Glyph size={14} />
+    </span>
+  ) : null;
+}
+
 function MenuList({ items }: { items: MenuEntry[] }) {
   return (
     <>
@@ -170,6 +186,7 @@ function MenuList({ items }: { items: MenuEntry[] }) {
           return (
             <div key={"sub-" + i} className="ctx-sub" onMouseEnter={liftSubmenu}>
               <button type="button">
+                <RowIcon icon={item.icon} />
                 {item.label}
                 <span className="ctx-caret">›</span>
               </button>
@@ -189,7 +206,7 @@ function MenuList({ items }: { items: MenuEntry[] }) {
             aria-pressed={item.checked}
             onClick={item.onClick}
           >
-            {item.icon ? <span className="ctx-ico">{item.icon}</span> : null}
+            <RowIcon icon={item.icon} />
             {item.label}
             {item.hint ? <span className="ctx-hint">{item.hint}</span> : null}
             {item.checked ? <span className="ctx-hint ctx-check"><Check size={14} /></span> : null}

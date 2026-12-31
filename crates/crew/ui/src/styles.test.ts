@@ -60,6 +60,19 @@ describe("styles.css", () => {
     expect(source).toMatch(/\.textin,\n\s*\.search-field > input,/);
   });
 
+  // A one-class rule loses to `.ctx button`, and "Delete bot" was in the plain ink.
+  it("draws a deleting row in red, words and icon, and a greyed one faint", () => {
+    const at = (rule: string) => {
+      expect(source, rule).toContain(rule);
+      return source.indexOf(rule);
+    };
+    const plain = at(".ctx button {");
+    const red = at(".ctx button.ctx-remove { color: var(--blocked); }");
+    expect(red).toBeGreaterThan(plain);
+    expect(at(".ctx button:disabled { color: var(--faint);")).toBeGreaterThan(red);
+    at(".ctx-remove > .ctx-ico,\n.ctx button:disabled > .ctx-ico { color: inherit; }");
+  });
+
   // Dark --line is nearly --menu's own grey, so the rules in a menu were there and could not be seen.
   it("draws the rules in a menu with --menu-line, and its outer edge with --line", () => {
     const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)];

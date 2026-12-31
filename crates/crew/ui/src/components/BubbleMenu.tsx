@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Bookmark, BookmarkX, Copy, MessageSquareShare, Reply, ThumbsDown, ThumbsUp } from "../icons";
 import { useT } from "../LocaleContext";
 import { replyRow, type SwipeRow } from "../swipeReply";
-import { ContextMenu, useMenuDismiss, type MenuEntry } from "./ContextMenu";
+import { ContextMenu, useMenuDismiss, type MenuEntry, type MenuIcon } from "./ContextMenu";
 
 /** A balloon, or a message's cards. */
 type Hit = SwipeRow | { card: HTMLElement };
@@ -103,7 +103,7 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
         {
           type: "action",
           label: t(on ? "bookmark.remove" : "bookmark.add"),
-          icon: on ? <BookmarkX size={14} /> : <Bookmark size={14} />,
+          icon: on ? BookmarkX : Bookmark,
           onClick: () => {
             setMenu(null);
             button.click();
@@ -116,7 +116,7 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
     const button = (which: string) => row.querySelector<HTMLElement>(`:scope > .msg-actions ${which}`);
     const copy = button(".copy-btn:not(.reply-btn):not(.bookmark-btn):not(.forward-btn)");
     const bookmark = button(".bookmark-btn");
-    const action = (label: string, icon: React.ReactNode, on: HTMLElement, checked?: boolean): MenuEntry => ({
+    const action = (label: string, icon: MenuIcon, on: HTMLElement, checked?: boolean): MenuEntry => ({
       type: "action",
       checked,
       label,
@@ -126,14 +126,14 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
         on.click();
       },
     });
-    items = [action(t("thread.reply"), <Reply size={14} />, reply)];
-    if (copy) items.push(action(t("common.copy"), <Copy size={14} />, copy));
+    items = [action(t("thread.reply"), Reply, reply)];
+    if (copy) items.push(action(t("common.copy"), Copy, copy));
     if (bookmark) {
       const on = bookmark.dataset.on === "true";
       items.push(
         action(
           t(on ? "bookmark.remove" : "bookmark.add"),
-          on ? <BookmarkX size={14} /> : <Bookmark size={14} />,
+          on ? BookmarkX : Bookmark,
           bookmark,
         ),
       );
@@ -141,7 +141,7 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
     const forward = button(".forward-btn");
     if (forward) {
       items.push({ type: "sep" });
-      items.push(action(t("forward.action"), <MessageSquareShare size={14} />, forward));
+      items.push(action(t("forward.action"), MessageSquareShare, forward));
     }
     // A reply's thumbs sit on its last balloon of words and on its pictures.
     // The row's own, else those of the words, else those of a picture.
@@ -159,7 +159,7 @@ export function BubbleMenu({ onOpen }: { onOpen?: () => void }) {
         items.push(
           action(
             thumb.getAttribute("aria-label") ?? "",
-            i ? <ThumbsDown size={14} /> : <ThumbsUp size={14} />,
+            i ? ThumbsDown : ThumbsUp,
             thumb,
             thumb.getAttribute("aria-pressed") === "true",
           ),

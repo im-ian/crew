@@ -276,7 +276,13 @@ import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 - `wheel`을 막을 수 있는 청취(`passive: false`)는 채팅 칸(`.thread`)에만 달아요. 브라우저는 그런 청취가 있는 곳의 스크롤을 화면 코드가 끝날 때까지 기다리기 때문이에요. `.thread`를 새로 그리는 곳은 `useSwipeThread` ref를 써요(테스트가 확인해요). 손짓을 판단하는 청취는 문서 하나이고 막지 않아요.
 - macOS·Windows 웹뷰의 두 손가락 뒤로 가기는 켜지 않아요(wry 기본값이 꺼짐).
 
-## 오른쪽 클릭 메뉴의 키보드
+## 오른쪽 클릭 메뉴
+
+- 줄마다 글 왼쪽에 14px 아이콘이 있어요(`MenuEntry`의 `icon`은 꼭 적어야 해요). 같은 동작은 버튼에서 쓰는 아이콘과 같아요. 답장은 `Reply`, 지우기는 `Trash2`, 복사는 `Copy`, 보관은 `Archive`예요.
+- 아이콘은 `--muted`예요. 빨간 줄은 글과 같은 `--blocked`, 못 누르는 줄은 글과 같은 `--faint`예요. 장식이라 화면 읽기에서는 숨겨요.
+- 그룹 이름처럼 이름을 고르는 목록은 `icon: null`로 두고, 그 목록의 모든 줄에 넣지 않아요. 한 목록 안에서 글이 시작하는 자리가 같아야 해요.
+
+### 키보드
 
 `ContextMenu`를 쓰는 메뉴는 위·아래 화살표, Home, End로 줄을 옮기고 Enter로 눌러요. Esc는 닫아요. 화살표로 옮긴 뒤 닫으면 초점이 원래 자리로 돌아가요.
 
