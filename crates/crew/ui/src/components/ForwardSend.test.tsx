@@ -62,6 +62,10 @@ beforeEach(() => {
           return chats[a.agent] ?? [];
         case "get_messages_page":
           return { messages: chats[a.agent] ?? [], start: 0, total: (chats[a.agent] ?? []).length };
+        case "resolve_file":
+          return { path: a.path, state: "exists" };
+        case "path_kinds":
+          return (a.paths as unknown as string[]).map(() => "file");
         case "get_read_marks":
           return {};
         case "list_groups":
@@ -193,6 +197,43 @@ describe("forwarding a message to another bot", () => {
     await send();
     expect(edited).toEqual([wire]);
     expect(chips()).toHaveLength(0);
+  });
+
+  const rightClick = async (el: Element) => {
+    await act(async () => {
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+    });
+    await settle();
+  };
+  const menu = () => all(".file-menu .ctx button");
+
+  it("forwards a message of pictures only from the picture's right click menu", async () => {
+    chats.pm = [say("p1", "pm", "![차트](/tmp/chart.png)\n![표](/tmp/table.png)")];
+    await start();
+    await rightClick($(".media-row img"));
+    await press(menu().find((b) => b.textContent === "다른 봇에게 전달")!);
+    await press(row("설계자"));
+    expect(chips()).toHaveLength(1);
+    await send();
+    expect(sent[0].text).toContain("![차트](/tmp/chart.png)\n![표](/tmp/table.png)\n[/crew forward]");
+  });
+
+  it("leaves it out of the same file's menu in the preview, outside the chat", async () => {
+    chats.pm = [say("p1", "pm", "![차트](/tmp/chart.png)")];
+    await start();
+    await press($(".media-row img"));
+    await rightClick($(".img-preview-cell img"));
+    expect(menu().map((b) => b.textContent)).toContain("경로 복사");
+    expect(menu().map((b) => b.textContent)).not.toContain("다른 봇에게 전달");
+  });
+
+  it("leaves it out of the menu of a picture in the reply being written", async () => {
+    status = { pm: "working" };
+    chats.pm = [say("u1", "user", "차트 그려 줘."), say("p1", "pm", "![차트](/tmp/chart.png)")];
+    await start();
+    await rightClick($(".media-row img"));
+    expect(menu().map((b) => b.textContent)).toContain("답장");
+    expect(menu().map((b) => b.textContent)).not.toContain("다른 봇에게 전달");
   });
 
   it("forwards a forwarded message as where it first came from", () => {
