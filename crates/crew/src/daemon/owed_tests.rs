@@ -22,6 +22,10 @@ const ASKED_FOR_USER: &str = "the user may not have read its result";
 /// may on a loaded computer.
 static SLOW_END: Mutex<Option<String>> = Mutex::new(None);
 
+pub(super) fn slow_end(id: Option<&str>) {
+    *SLOW_END.lock().unwrap_or_else(|e| e.into_inner()) = id.map(str::to_string);
+}
+
 pub(super) fn end_slowly(id: &str) {
     if SLOW_END.lock().is_ok_and(|slow| slow.as_deref() == Some(id)) {
         std::thread::sleep(Duration::from_millis(400));

@@ -2648,6 +2648,10 @@ fn close_turn(
     failed: bool,
     hold_subagent: bool,
 ) {
+    // The daemon goes down: the turn is cut off, not over.
+    let Some(_ending) = crate::daemon::turn_ends(&session.id) else {
+        return;
+    };
     crate::transcript::end_turn_gen(&session.id, Some(turn));
     // A stop or the silence watch claimed this turn while the outcome was
     // being recorded. Pumping here would start the prompt just put back.
@@ -3008,7 +3012,7 @@ fn spawn_and_stream(
                         // The watch first: the reply wakes the bot that asked,
                         // and that prompt says what this bot is still running.
                         show_watch(session, generation, watch_list(&state));
-                        end_turn_early(session, generation, *turn, true);
+                        end_turn_early(session, generation, *turn, None, true);
                         grok_watching = true;
                     }
                 }
@@ -3123,7 +3127,7 @@ fn spawn_and_stream(
             if !state.background.is_empty() && cli == CliKind::Claude {
                 show_watch(session, generation, watch_list(&state));
             }
-            end_turn_early(session, generation, *turn, running);
+            end_turn_early(session, generation, *turn, None, running);
             sealed = true;
         }
     }
@@ -3397,7 +3401,10 @@ fn release_sealed_if_idle(session: &HeadlessSession, generation: u64, state: &Pa
     }
 }
 
-fn end_turn_early(session: &HeadlessSession, generation: u64, turn: u64, background: bool) {
+fn end_turn_early(session: &HeadlessSession, generation: u64, turn: u64, own: Option<u64>, background: bool) {
+    let Some(_ending) = crate::daemon::turn_ends(&session.id) else {
+        return;
+    };
     crate::transcript::end_turn_gen(&session.id, Some(turn));
     let blocked = {
         let Ok(mut inner) = session.inner.lock() else {
@@ -3420,7 +3427,7 @@ fn end_turn_early(session: &HeadlessSession, generation: u64, turn: u64, backgro
     crate::daemon::emit_agent_frame(&session.id);
     // A reply waiting on the user's approval is not the answer yet.
     if !blocked {
-        crate::daemon::turn_answered(&session.id);
+        crate::daemon::turn_answered(&session.id, own);
     }
 }
 

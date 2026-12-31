@@ -265,6 +265,14 @@ pub fn open_own(bot: &str, no: u64, key: Option<&str>) -> Option<TurnOrigin> {
     bot_asked
 }
 
+/// What the turn the CLI opened by itself answers.
+pub fn answering(bot: &str) -> Vec<String> {
+    with(bot, |work| {
+        work.tasks.iter().filter(|t| work.answering.contains(&t.key)).map(|t| t.what.clone()).collect()
+    })
+    .unwrap_or_default()
+}
+
 /// The turn that ran is over. `said`: it answered, and did not fail. A turn of
 /// the CLI's own leaves what it answered settled, unless it answered more than
 /// one asker at once, or one its words do not reach: each of those still gets
