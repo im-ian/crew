@@ -1365,14 +1365,17 @@ pub(crate) fn retry_lost_session(id: &str, flight: headless::InFlight) {
 /// `agent`'s CLI and the command that runs it, for its login.
 fn login_cli(agent: &str) -> anyhow::Result<(String, String)> {
     let cfg = agent_config(agent).ok_or_else(|| unknown_agent(agent))?;
+    Ok((cfg.binary_name(), login_cmd(&cfg)))
+}
+
+/// The bot's own command for its CLI: what its login and status run.
+pub(crate) fn login_cmd(cfg: &AgentConfig) -> String {
     let program = cfg.binary_name();
-    let cmd0 = cfg
-        .cmd
+    cfg.cmd
         .iter()
         .find(|arg| crate::paths::program_stem(arg) == program)
         .cloned()
-        .unwrap_or_else(|| program.clone());
-    Ok((program, cmd0))
+        .unwrap_or(program)
 }
 
 /// Whether `id`'s turns wait for its CLI's login: they do unless another AI
@@ -9141,7 +9144,7 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
             }],
         },
         Request::LoginStart { agent } => match login_cli(&agent) {
-            Ok((program, cmd0)) => match crate::login::start(&program, &cmd0) {
+            Ok((program, cmd0)) => match crate::login::start(&agent, &program, &cmd0) {
                 Ok(()) => vec![Event::Ok],
                 Err(err) => vec![Event::Error { message: format!("{err:#}") }],
             },
@@ -9162,11 +9165,11 @@ fn dispatch(req: Request, shutdown: &tokio::sync::watch::Sender<bool>) -> Vec<Ev
         },
         Request::LoginScreen { agent } => match login_cli(&agent) {
             Ok((program, _)) => {
-                let (text, state) = match crate::login::screen(&program) {
-                    Some((text, state)) => (text, format!("{state:?}").to_lowercase()),
-                    None => (String::new(), "none".into()),
+                let (text, state, step) = match crate::login::screen(&program) {
+                    Some(now) => (now.text, format!("{:?}", now.state).to_lowercase(), now.step),
+                    None => (String::new(), "none".into(), ""),
                 };
-                vec![Event::LoginScreen { cli: program, text, state }]
+                vec![Event::LoginScreen { cli: program, text, state, step: step.into() }]
             }
             Err(err) => vec![Event::Error { message: err.to_string() }],
         },
@@ -14535,9 +14538,12 @@ fi
         crate::login::forget("claude");
         paths::write_notifications_enabled(false);
         let dir = paths::home_dir();
+        // `auth status` is not a turn: it says what `auth-status` holds, and
+        // signed out without one.
         let script = format!(
-            "{}{FAKE_CLAUDE_PROMPT}printf '%s' \"$last\" > '{}'\n{body}\n",
+            "{}if [ \"$1 $2\" = 'auth status' ]; then cat '{}' 2>/dev/null || echo '{{\"loggedIn\": false}}'; exit; fi\n{FAKE_CLAUDE_PROMPT}printf '%s' \"$last\" > '{}'\n{body}\n",
             spawn_lag(),
+            dir.join("auth-status").display(),
             dir.join("prompt").display()
         );
         write_fake_cli(&dir, "claude", &script).display().to_string()
@@ -17906,7 +17912,7 @@ EOF"#,
     fn a_login_left_set_by_an_earlier_test_does_not_hold_back_the_next() {
         paths::testing::with_home("login-left", || {
             let _login = LoginReset::new();
-            crate::login::note_needed("an-earlier-test", "claude", "Claude");
+            crate::login::note_needed("an-earlier-test", "claude", "claude", "Claude", false);
             assert!(crate::login::needed("claude"), "the earlier test left it set");
             let bot = test_id("inherits");
             fake_bot(&bot, r#"{"type":"assistant","message":{"content":[{"type":"text","text":"안녕"}]}}"#);
@@ -18065,6 +18071,181 @@ fi"#,
             remove_agent(&bot).unwrap();
         });
     }
+    const SAYS_OUT: &str = "Not logged in · Please run /login";
+    const SAYS_REVOKED: &str = "Failed to authenticate: OAuth token revoked. Please log in again.";
+
+    /// A stand-in Claude whose first `refusals` turns end on the sign-in error
+    /// `said`, and which answers "done" after them. Each turn is counted in
+    /// `turns`.
+    /// Making it clears what the login tests set (`fake_claude`): set
+    /// `recheck_every` after it.
+    fn refusing_bot(tag: &str, refusals: u32, said: &str) -> String {
+        let bot = test_id(tag);
+        let turns = paths::home_dir().join("turns");
+        fake_bot_running(
+            &bot,
+            &format!(
+                r#"echo x >> '{turns}'
+if [ $(wc -l < '{turns}') -gt {refusals} ]; then
+cat <<'EOF'
+{{"type":"assistant","message":{{"content":[{{"type":"text","text":"done"}}]}}}}
+{{"type":"result","subtype":"success","is_error":false,"result":"done"}}
+EOF
+else
+cat <<'EOF'
+{{"type":"assistant","message":{{"model":"<synthetic>","content":[{{"type":"text","text":"{said}"}}]}},"error":"authentication_failed"}}
+{{"type":"result","subtype":"success","is_error":true,"result":"{said}"}}
+EOF
+fi"#,
+                turns = turns.display()
+            ),
+        );
+        crate::fallback::save(&[]).unwrap();
+        bot
+    }
+
+    /// What the stand-in's `auth status` says from now on. Swapped in whole:
+    /// a status read while it is written would be neither.
+    fn says_signed_in(yes: bool) {
+        let dir = paths::home_dir();
+        fs::write(dir.join("auth-next"), format!("{{\"loggedIn\": {yes}}}")).unwrap();
+        fs::rename(dir.join("auth-next"), dir.join("auth-status")).unwrap();
+    }
+
+    fn turns_run() -> usize {
+        fs::read_to_string(paths::home_dir().join("turns")).map_or(0, |s| s.lines().count())
+    }
+
+    fn login_rows(bot: &str) -> usize {
+        crate::transcript::count_rows(bot, |m| m.kind == Some(crate::protocol::MessageKind::Login))
+    }
+
+    fn said_done(bot: &str) -> bool {
+        crate::transcript::any_row(bot, |m| m.role == Role::Assistant && m.text == "done")
+    }
+
+    /// 2026-12-30: every Claude on the Mac said "Not logged in" within twelve
+    /// seconds, and was signed in all along. One such error marked the CLI,
+    /// and nothing but a login in Crew's window took the mark off.
+    #[test]
+    fn a_sign_in_error_while_signed_in_sends_the_message_again_and_marks_nothing() {
+        paths::testing::with_home("login-blip", || {
+            let _login = LoginReset::new();
+            let bot = refusing_bot("blip", 1, SAYS_OUT);
+            says_signed_in(true);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the message was not sent again", || said_done(&bot));
+            wait_idle(&bot);
+            assert_eq!(turns_run(), 2, "sent again once");
+            assert!(!crate::login::needed("claude"));
+            assert_eq!(login_rows(&bot), 0, "a login line came");
+            let rows = crate::transcript::messages(&bot);
+            assert!(!rows.iter().any(|m| m.text.contains("Not logged in")), "the CLI's error was shown");
+            assert_eq!(rows.iter().filter(|m| m.text == "하나").count(), 1);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The status command reads what is on this computer. A server that turns
+    /// the token away wins over it: one more try, then the login, which stays
+    /// asked for however often the status says "signed in".
+    #[test]
+    fn a_token_the_server_refuses_needs_a_login_whatever_the_status_says() {
+        paths::testing::with_home("login-refused", || {
+            let _login = LoginReset::new();
+            let bot = refusing_bot("refused", 99, SAYS_REVOKED);
+            crate::login::recheck_every(Some(Duration::from_millis(50)));
+            says_signed_in(true);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the login line never came", || login_rows(&bot) == 1);
+            wait_idle(&bot);
+            std::thread::sleep(Duration::from_millis(600));
+            assert!(crate::login::needed("claude"), "the status command took the mark off");
+            assert_eq!(turns_run(), 2, "sent again once, and no more");
+            assert!(crate::transcript::any_row(&bot, |m| m.text == "하나" && m.queued));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The status command can say "signed out" in the same bad moment. The
+    /// mark comes off by itself once it says otherwise, the line folds, and
+    /// what waited goes.
+    #[test]
+    fn a_mark_comes_off_once_the_cli_says_it_is_signed_in() {
+        paths::testing::with_home("login-recheck", || {
+            let _login = LoginReset::new();
+            let bot = refusing_bot("recheck", 1, SAYS_OUT);
+            crate::login::recheck_every(Some(Duration::from_millis(50)));
+            says_signed_in(false);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the login line never came", || login_rows(&bot) == 1);
+            assert!(crate::login::needed("claude"));
+            says_signed_in(true);
+            eventually(Duration::from_secs(10), "what waited never went", || said_done(&bot));
+            wait_idle(&bot);
+            assert!(!crate::login::needed("claude"));
+            assert_eq!(login_rows(&bot), 0);
+            let rows = crate::transcript::messages(&bot);
+            let folded = rows.iter().find(|m| m.kind == Some(crate::protocol::MessageKind::LoginDone)).unwrap();
+            assert_eq!(folded.text, "Claude 로그인을 확인했어요.");
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The status says "signed in" and every turn still ends on "Not logged
+    /// in": the mark comes off a few times, then stays for the user.
+    #[test]
+    fn a_cli_that_never_takes_a_turn_is_not_sent_to_for_ever() {
+        paths::testing::with_home("login-loop", || {
+            let _login = LoginReset::new();
+            let bot = refusing_bot("loop", 999, SAYS_OUT);
+            crate::login::recheck_every(Some(Duration::from_millis(20)));
+            says_signed_in(true);
+            send_agent(&bot, "하나").unwrap();
+            // The first try, the one sent again, and one for each time it came off.
+            eventually(Duration::from_secs(30), "it did not try again", || turns_run() == 5);
+            eventually(Duration::from_secs(10), "it is not marked", || crate::login::needed("claude"));
+            wait_idle(&bot);
+            std::thread::sleep(Duration::from_millis(1000));
+            assert_eq!(turns_run(), 5, "it went on");
+            assert!(crate::login::needed("claude"));
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The user's own message tries a marked CLI. Its answer is the proof.
+    #[test]
+    fn a_turn_that_answers_takes_the_mark_off() {
+        paths::testing::with_home("login-answered", || {
+            let _login = LoginReset::new();
+            let bot = refusing_bot("answered", 0, SAYS_OUT);
+            crate::login::note_needed(&bot, "claude", "claude", "Claude", true);
+            assert_eq!(login_rows(&bot), 1);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the turn never ran", || said_done(&bot));
+            eventually(Duration::from_secs(5), "the mark stayed", || !crate::login::needed("claude"));
+            eventually(Duration::from_secs(5), "the line stayed", || login_rows(&bot) == 0);
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
+    /// The mark is this process's, the line is the chat's: after a restart the
+    /// line is left with nothing to fold it but the bot's next answer.
+    #[test]
+    fn a_login_line_left_from_before_a_restart_folds_on_the_next_answer() {
+        paths::testing::with_home("login-stray", || {
+            let _login = LoginReset::new();
+            let bot = refusing_bot("stray", 0, SAYS_OUT);
+            crate::transcript::push_crew_line(&bot, &crate::login::needed_line("ko", "claude"), crate::protocol::MessageKind::Login);
+            send_agent(&bot, "하나").unwrap();
+            eventually(Duration::from_secs(10), "the turn never ran", || said_done(&bot));
+            eventually(Duration::from_secs(5), "the line stayed", || login_rows(&bot) == 0);
+            wait_idle(&bot);
+            remove_agent(&bot).unwrap();
+        });
+    }
+
     #[test]
     fn a_turn_that_answers_is_not_marked_failed_and_clears_an_old_failure() {
         paths::testing::with_home("turn-ok", || {
