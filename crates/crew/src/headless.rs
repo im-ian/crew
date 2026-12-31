@@ -6874,6 +6874,66 @@ mod tests {
         );
     }
 
+    /// A subagent runs while the bot writes. Its lines, and the CLI's own
+    /// notices, land in the middle of a sentence and must not cut it.
+    #[test]
+    fn a_subagents_tool_does_not_break_the_reply() {
+        let delta = |t: &str| {
+            format!(
+                r#"{{"type":"stream_event","event":{{"delta":{{"type":"text_delta","text":"{t}"}}}},"parent_tool_use_id":null}}"#
+            )
+        };
+        let between = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"x"}}]},"parent_tool_use_id":"toolu_1"}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"t3","name":"Grep","input":{}}},"parent_tool_use_id":"toolu_1"}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]},"parent_tool_use_id":"toolu_1"}"#,
+            r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a","task_type":"local_agent","description":"Find it"}]}"#,
+            r#"{"type":"system","subtype":"task_notification","tool_use_id":"toolu_1","status":"completed","summary":"Done."}"#,
+            r#"{"type":"system","subtype":"status","status":null}"#,
+        ];
+        for line in between {
+            let mut st = ParseState::default();
+            ingest_line(CliKind::Claude, &delta("2개"), &mut st);
+            ingest_line(CliKind::Claude, line, &mut st);
+            let next = ingest_line(CliKind::Claude, &delta("째"), &mut st);
+            assert_eq!(next.as_deref(), Some("째"), "{line}");
+        }
+
+        let mut st = ParseState::default();
+        ingest_line(CliKind::Claude, &delta("2개"), &mut st);
+        ingest_line(
+            CliKind::Claude,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t4","name":"Read","input":{"file_path":"x"}}]},"parent_tool_use_id":null}"#,
+            &mut st,
+        );
+        let next = ingest_line(CliKind::Claude, &delta("째"), &mut st);
+        assert_eq!(next.as_deref(), Some("\n\n째"), "the bot's own tool");
+    }
+
+    #[test]
+    fn a_grok_childs_events_do_not_break_the_reply() {
+        let between = [
+            r#"{"method":"session/update","params":{"sessionId":"child-1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"read_file","rawInput":{"target_file":"a.rs"}}}}"#,
+            r#"{"method":"session/update","params":{"sessionId":"child-1","update":{"sessionUpdate":"turn_completed"}}}"#,
+        ];
+        for line in between {
+            let mut st = ParseState::default();
+            st.session_id = Some("sess-1".into());
+            ingest_line(
+                CliKind::Grok,
+                &grok_acp("agent_message_chunk", Some("2개"), Some(1), 1),
+                &mut st,
+            );
+            ingest_line(CliKind::Grok, line, &mut st);
+            let next = ingest_line(
+                CliKind::Grok,
+                &grok_acp("agent_message_chunk", Some("째"), Some(1), 2),
+                &mut st,
+            );
+            assert_eq!(next.as_deref(), Some("째"), "{line}");
+        }
+    }
+
     #[test]
     fn a_subagents_words_stay_out_of_the_reply() {
         let mut st = ParseState::default();
