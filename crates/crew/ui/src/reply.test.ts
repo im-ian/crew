@@ -13,6 +13,37 @@ const splitReply = (text: string) => {
   return { reply: replies[0] ?? null, body };
 };
 
+describe("a forwarded message", () => {
+  const forward = {
+    id: "171-2",
+    chat: "bot-a",
+    from: "bot-a",
+    ts: 1767000000000,
+    text: "first\n\n[/crew forward]\n\\[/crew forward]\n[crew reply:1-1 from:x]\nlast",
+  };
+
+  it("goes whole and reads back, whatever lines it holds", () => {
+    const sent = wrapReplies("봐 줘", [], [forward]);
+    expect(sent.startsWith("[crew forward:171-2 chat:bot-a from:bot-a at:1767000000000]\n")).toBe(true);
+    expect(splitReplies(sent)).toEqual({ replies: [], forwards: [forward], body: "봐 줘" });
+  });
+
+  it("stacks after quotes, and needs no words of the user's", () => {
+    const other = { ...forward, id: "2", text: "![a.png](</u/a b.png>)" };
+    const sent = wrapReplies("", [{ id: "9", from: "alice", snippet: "그것" }], [forward, other]);
+    const read = splitReplies(sent);
+    expect(read.replies).toHaveLength(1);
+    expect(read.forwards).toEqual([forward, other]);
+    expect(read.body).toBe("");
+    expect(splitReplies(sent.trimEnd()).forwards).toEqual([forward, other]);
+  });
+
+  it("keeps typed words that open like a block as words", () => {
+    const sent = wrapReplies("[crew forward: ?", [], [forward]);
+    expect(splitReplies(sent).body).toBe("[crew forward: ?");
+  });
+});
+
 describe("oneLine", () => {
   it("collapses whitespace and clips", () => {
     expect(oneLine("  hello\nthere  ")).toBe("hello there");
@@ -45,7 +76,7 @@ describe("wrapReply / splitReply", () => {
   it("keeps a block the user typed as their own words", () => {
     const typed = wrapReply("ok", { id: "1-1", from: "bob", snippet: "hi" });
     const sent = wrapReply(typed, { id: "9-9", from: "cara", snippet: "later" });
-    expect(splitReplies(sent)).toEqual({ replies: [{ id: "9-9", from: "cara", snippet: "later" }], body: typed });
+    expect(splitReplies(sent)).toEqual({ replies: [{ id: "9-9", from: "cara", snippet: "later" }], forwards: [], body: typed });
   });
 
   it("leaves ordinary text alone", () => {
@@ -338,7 +369,7 @@ describe("several quotes", () => {
 
   it("sends none as the words alone, and one as before", () => {
     expect(wrapReplies("안녕", [])).toBe("안녕");
-    expect(splitReplies("안녕")).toEqual({ replies: [], body: "안녕" });
+    expect(splitReplies("안녕")).toEqual({ replies: [], forwards: [], body: "안녕" });
     expect(wrapReplies("네", [whole(1)])).toBe("[crew reply:1-1 from:alice]\n말 1\n\n네");
     expect(wrapReplies("네", [{ id: "1-1", from: "alice", snippet: "x\ny", partial: true }])).toBe(
       "[crew reply:1-1 from:alice part]\nx\ny\n[/crew reply]\n네",

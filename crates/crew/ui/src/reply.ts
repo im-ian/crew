@@ -128,26 +128,58 @@ export function partialSnippet(text: string, max = PARTIAL): string {
   return parts.slice(0, max).join("") + "…";
 }
 
-function escapePartial(text: string): string {
+/** A line of a block's words that reads as its `end` line gets one more `\\`. */
+function escapeEnd(text: string, end: string): string {
   return text
     .split("\n")
     .map((line) => {
       let i = 0;
       while (line[i] === "\\") i += 1;
-      return line.slice(i) === PARTIAL_END ? "\\" + line : line;
+      return line.slice(i) === end ? "\\" + line : line;
     })
     .join("\n");
 }
 
-function unescapePartial(text: string): string {
+function unescapeEnd(text: string, end: string): string {
   return text
     .split("\n")
     .map((line) => {
       let i = 0;
       while (line[i] === "\\") i += 1;
-      return i > 0 && line.slice(i) === PARTIAL_END ? line.slice(1) : line;
+      return i > 0 && line.slice(i) === end ? line.slice(1) : line;
     })
     .join("\n");
+}
+
+/**
+ * A message forwarded from a chat, whole. It goes in a block of its own,
+ * read by the daemon the same way (`rows.rs`, `Forward`):
+ *
+ *     [crew forward:<row id> chat:<bot id> from:<bot id or user> at:<ms>]
+ *     <every line of the message, attachment lines included>
+ *     [/crew forward]
+ */
+export type Forward = {
+  /** The original row's id, and the chat it is in. */
+  id: string;
+  chat: string;
+  /** Who said it there: a bot id, or `user`. */
+  from: string;
+  ts: number;
+  text: string;
+};
+
+const FORWARD = "[crew forward:";
+const FORWARD_END = "[/crew forward]";
+
+/** One forward's block in front of `rest`, or null when there is nothing to send. */
+function forwardBlock(forward: Forward): ((rest: string) => string) | null {
+  const id = token(forward.id);
+  const chat = token(forward.chat);
+  const text = forward.text.replace(/\n+$/, "");
+  if (!id || !chat || !text.trim()) return null;
+  const head = `${FORWARD}${id} chat:${chat} from:${token(forward.from) || "user"} at:${Math.max(0, Math.trunc(forward.ts))}]`;
+  return (rest) => `${head}\n${escapeEnd(text, FORWARD_END)}\n${FORWARD_END}\n${rest}`;
 }
 
 /** How many quotes one message can carry. */
@@ -159,12 +191,17 @@ export type ReplyQuoted = { id: string; from: string; snippet: string; partial?:
 const BLOCK = "[crew reply:";
 
 /** Typed words that open like a quote block, so they are not read as one more. */
+function opensBlock(body: string): boolean {
+  const bare = body.replace(/^\\*/, "");
+  return bare.startsWith(BLOCK) || bare.startsWith(FORWARD);
+}
+
 function escapeBody(body: string): string {
-  return body.replace(/^\\*/, "").startsWith(BLOCK) ? "\\" + body : body;
+  return opensBlock(body) ? "\\" + body : body;
 }
 
 function unescapeBody(body: string): string {
-  return body.startsWith("\\") && body.replace(/^\\*/, "").startsWith(BLOCK) ? body.slice(1) : body;
+  return body.startsWith("\\") && opensBlock(body) ? body.slice(1) : body;
 }
 
 /** One quote's block in front of `rest`, or null when there is nothing to quote. */
@@ -183,16 +220,16 @@ function block(quote: ReplyQuoted): ((rest: string) => string) | null {
   if (quote.partial) {
     const snippet = partialSnippet(quote.snippet);
     if (!id || !snippet) return null;
-    return (rest) => `[crew reply:${id} from:${from} part]\n${escapePartial(snippet)}\n${PARTIAL_END}\n${rest}`;
+    return (rest) => `[crew reply:${id} from:${from} part]\n${escapeEnd(snippet, PARTIAL_END)}\n${PARTIAL_END}\n${rest}`;
   }
   const snippet = oneLine(plainText(quote.snippet));
   if (!id || !snippet) return null;
   return (rest) => `[crew reply:${id} from:${from}]\n${snippet}\n\n${rest}`;
 }
 
-/** The message with its quotes in front, one block each, in the order picked. */
-export function wrapReplies(body: string, quotes: ReplyQuoted[]): string {
-  const blocks = quotes.map(block).filter((b) => b !== null);
+/** The message with its quotes and then its forwards in front, one block each, in the order picked. */
+export function wrapReplies(body: string, quotes: ReplyQuoted[], forwards: Forward[] = []): string {
+  const blocks = [...quotes.map(block), ...forwards.map(forwardBlock)].filter((b) => b !== null);
   if (!blocks.length) return body;
   return blocks.reduceRight((rest, wrap) => wrap(rest), escapeBody(body));
 }
@@ -367,7 +404,7 @@ function readBlock(text: string): { reply: ReplyHead; body: string } | null {
     const lines = rest.split("\n");
     const at = lines.indexOf(PARTIAL_END);
     if (at < 0) return null;
-    const reply: ReplyHead = { id: m[1], from, snippet: unescapePartial(lines.slice(0, at).join("\n")), partial: true };
+    const reply: ReplyHead = { id: m[1], from, snippet: unescapeEnd(lines.slice(0, at).join("\n"), PARTIAL_END), partial: true };
     return { reply, body: lines.slice(at + 1).join("\n") };
   }
   const split = rest.indexOf("\n\n");
@@ -385,15 +422,40 @@ function readBlock(text: string): { reply: ReplyHead; body: string } | null {
   return { reply, body };
 }
 
-/** The quotes a message opens with, in order, and the words written under them. */
-export function splitReplies(text: string): { replies: ReplyHead[]; body: string } {
+/** The forward block `text` opens with, and what follows it. */
+function readForward(text: string): { forward: Forward; body: string } | null {
+  const nl = text.indexOf("\n");
+  if (nl < 0) return null;
+  const m = text.slice(0, nl).match(/^\[crew forward:([^\s\]]+) chat:([^\s\]]+) from:([^\s\]]+) at:(\d+)\]$/);
+  if (!m) return null;
+  const lines = text.slice(nl + 1).split("\n");
+  const at = lines.indexOf(FORWARD_END);
+  if (at < 0) return null;
+  const words = unescapeEnd(lines.slice(0, at).join("\n"), FORWARD_END).replace(/\n+$/, "");
+  return {
+    forward: { id: m[1], chat: m[2], from: m[3], ts: Number(m[4]), text: words },
+    body: lines.slice(at + 1).join("\n"),
+  };
+}
+
+/** The quotes and forwards a message opens with, in order, and the words written under them. */
+export function splitReplies(text: string): { replies: ReplyHead[]; forwards: Forward[]; body: string } {
   const replies: ReplyHead[] = [];
+  const forwards: Forward[] = [];
   let body = text;
-  for (let next = readBlock(body); next; next = readBlock(body)) {
-    replies.push(next.reply);
+  for (;;) {
+    const quote = readBlock(body);
+    if (quote) {
+      replies.push(quote.reply);
+      body = quote.body;
+      continue;
+    }
+    const next = readForward(body);
+    if (!next) break;
+    forwards.push(next.forward);
     body = next.body;
   }
-  return { replies, body: replies.length ? unescapeBody(body) : body };
+  return { replies, forwards, body: replies.length || forwards.length ? unescapeBody(body) : body };
 }
 
 export function replyBody(text: string): string {

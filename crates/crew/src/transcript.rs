@@ -1565,7 +1565,11 @@ fn preview_line(msg: &ChatMessage, prev: Option<&ChatMessage>, en: bool) -> Opti
     if !in_the_chat(msg, prev) {
         return None;
     }
-    let shown = crate::rows::display_text(msg);
+    let (mut shown, forwards) = crate::rows::display_parts(msg);
+    if let (true, Some(first)) = (shown.is_empty(), forwards.first()) {
+        let label = if en { "Forwarded message" } else { "전달한 메시지" };
+        shown = format!("{label}: {}", first.text);
+    }
     // The user's own row is one balloon, so it still starts at the beginning.
     let t = if msg.role == Role::User {
         one_line(&shown)
@@ -1883,12 +1887,19 @@ fn recap_said<'m>(msg: &'m ChatMessage, masks: &crate::secrets::Masks) -> Option
     if msg.queued || is_work(msg) {
         return None;
     }
-    let shown = if msg.skills.is_empty() {
-        crate::rows::display_text(msg)
+    let (words, forwards) = if msg.skills.is_empty() {
+        crate::rows::display_parts(msg)
     } else {
         // A new session reads the skill's words, as the one before did.
-        crate::rows::display_text(&ChatMessage { text: msg.heard().into_owned(), ..msg.clone() })
+        crate::rows::display_parts(&ChatMessage { text: msg.heard().into_owned(), ..msg.clone() })
     };
+    // What was forwarded stays marked as such, not as the user's own words.
+    let shown = forwards
+        .iter()
+        .map(|f| format!("(forwarded by the user for reference, said by {}) {}", f.from, f.text.trim()))
+        .chain((!words.is_empty()).then_some(words))
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let masked = match masks.redact(&shown) {
         std::borrow::Cow::Owned(text) => Some(text),
         std::borrow::Cow::Borrowed(_) => None,
@@ -2150,6 +2161,7 @@ pub fn set_line(agent: &str, id: &str, text: &str, skills: Vec<SkillUse>) {
     rewrite(agent, id, |m| {
         m.text = text.to_string();
         m.skills = skills.into();
+        crate::forwards::note(agent, m);
     });
 }
 
@@ -3270,6 +3282,7 @@ fn commit_row_as(agent: &str, mut msg: ChatMessage, expect: bool, given_id: bool
     if let Some(sealed) = sealed {
         emit_sealed(agent, sealed);
     }
+    crate::forwards::note(agent, &msg);
     emit(agent, msg.clone());
     msg
 }

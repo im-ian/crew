@@ -4,6 +4,7 @@ mod account_pick;
 mod ask_images;
 mod avatar;
 mod bookmarks;
+mod forwards;
 #[cfg_attr(windows, path = "caller_windows.rs")]
 mod caller;
 mod choice;

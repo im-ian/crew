@@ -43,6 +43,7 @@
     "allow-get-snapshot",
     "allow-get-messages",
     "allow-picture-quotes",
+    "allow-forwards",
     "allow-bookmarks",
     "allow-set-bookmark",
     "allow-get-messages-page",

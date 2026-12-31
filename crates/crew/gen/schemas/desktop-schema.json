@@ -387,6 +387,12 @@
           "markdownDescription": "Enables the file_states command without any pre-configured scope."
         },
         {
+          "description": "Enables the forwards command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-forwards",
+          "markdownDescription": "Enables the forwards command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_answer_hold command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-answer-hold",
@@ -1363,6 +1369,12 @@
           "type": "string",
           "const": "deny-file-states",
           "markdownDescription": "Denies the file_states command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the forwards command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-forwards",
+          "markdownDescription": "Denies the forwards command without any pre-configured scope."
         },
         {
           "description": "Denies the get_answer_hold command without any pre-configured scope.",
