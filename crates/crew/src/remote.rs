@@ -125,12 +125,16 @@ struct OutJob {
     /// The work `asker` asked this for, when it is another bot's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     part_of: Option<TurnOrigin>,
+    /// When it asked, in Unix milliseconds.
+    #[serde(default)]
+    asked_at: u64,
 }
 
 impl OutJob {
     /// The turn it stands for on the other PC. None when the user wrote.
     fn origin(&self) -> Option<TurnOrigin> {
-        Some(TurnOrigin::asked_by(self.asker.as_deref()?, self.part_of.clone()))
+        let asked = TurnOrigin::asked_by(self.asker.as_deref()?, self.part_of.clone());
+        Some(TurnOrigin { asked_at: self.asked_at, ..asked })
     }
 }
 
@@ -1167,6 +1171,7 @@ pub fn tell_for(
         row: None,
         sealed: Vec::new(),
         part_of,
+        asked_at: crate::daemon::now_ms_u64(),
     };
     {
         let mut st = state().lock().expect("remote state");
@@ -1458,7 +1463,7 @@ fn finish_out(id: &str, ok: bool, error: &str) {
         }
     }
     if let Some((asker, origin)) = job.asker.as_ref().zip(job.origin()) {
-        crate::daemon::remote_wake(asker, origin.answered_by(&rid));
+        crate::daemon::remote_wake(asker, &rid, &origin);
     }
     crate::daemon::sync_waiting();
 }
@@ -3046,6 +3051,7 @@ mod tests {
             row: None,
             sealed: Vec::new(),
             part_of: None,
+            asked_at: 0,
         };
         {
             let out = &mut state().lock().unwrap().jobs.out;

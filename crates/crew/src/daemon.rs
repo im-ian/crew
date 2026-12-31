@@ -4408,7 +4408,7 @@ fn release_held_answers() {
     });
 }
 
-fn now_ms_u64() -> u64 {
+pub(crate) fn now_ms_u64() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -10928,15 +10928,19 @@ pub(crate) fn remote_reply(asker: &str, from: &str, text: &str) {
 }
 
 /// The remote bot is done: wake the bot that asked, as `wake_asker` does.
-/// `wake`: the turn its answer starts.
-pub(crate) fn remote_wake(asker: &str, wake: TurnOrigin) {
+/// `asked`: the turn the question stands for over there.
+pub(crate) fn remote_wake(asker: &str, from: &str, asked: &TurnOrigin) {
     if !known_agent(asker) {
         return;
     }
-    let from = &*wake.from.clone();
+    let wake = asked.answered_by(from);
     let Some(reply) = take_handoff_from(asker, from) else {
         return;
     };
+    if asked.part_of.is_some() && answers::asker_stopped(from, asked) {
+        enqueue_fyi(asker, from, &reply.text, reply.row.as_deref());
+        return;
+    }
     let text = crate::protocol::handoff_envelope(from, &reply.text);
     if submit_delivery(asker, &text, true, None, wake).is_err() {
         restore_handoffs(asker, vec![reply]);
@@ -13137,14 +13141,23 @@ fn wake_asker_inner(id: &str) {
         return;
     }
     // A failed turn left the asker a line, for its next prompt. It is not
-    // woken for it, unless another bot waits on what it asked and the user
-    // has not stopped it.
-    if turn_failed(id) && (owed.is_none() || stopped) {
+    // woken for it, unless another bot waits on what it asked.
+    if turn_failed(id) && owed.is_none() {
         return;
     }
     // It also ran `crew tell` back. That tell is the one turn the asker gets,
     // or the reply it stands in for, when it does not go (`give_back`).
     if tells_after(id, &asker) {
+        return;
+    }
+    // The user stopped the asker since: the reply shows in its chat, and it
+    // reads it with its next message. A note, so a restart keeps it.
+    if stopped {
+        if let Some(reply) = take_handoff_from(&asker, id) {
+            enqueue_fyi(&asker, id, &reply.text, reply.row.as_deref());
+        } else if let Some(owed) = owed.filter(|_| !working_for(id, &asker)) {
+            answers::lost(id, &bot_name(id), &owed, &answers::Lost::Silent.why());
+        }
         return;
     }
     // The reply wakes the asker, and the notes this bot left it go on the

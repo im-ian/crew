@@ -430,8 +430,8 @@ fn a_stop_passed_down_does_not_set_the_middle_going_again() {
 }
 
 /// The user stopped b, idle after it asked or still in the turn that asked.
-/// That c will not answer does not start b again: it reads so with its next
-/// message. c's own answer still wakes it, as any answer to a bot does.
+/// Neither c's answer nor that none comes starts b again: it reads so with its
+/// next message, also after a restart. What it asks after the stop is as ever.
 #[test]
 fn work_the_user_stopped_is_not_set_going_by_a_lost_answer() {
     for in_turn in [false, true] {
@@ -478,32 +478,60 @@ fn work_the_user_stopped_is_not_set_going_by_a_lost_answer() {
                         "c의 답"
                     }
                 };
+                let rows = || crate::transcript::messages(&b).iter().filter(|m| m.text.contains(line)).count();
+                eventually(SOON, "b's chat does not say so", || rows() == 1);
+                std::thread::sleep(Duration::from_millis(500));
+                assert_eq!(prompts_of(&b).len(), 1, "{how}, in turn {in_turn}: b was started again");
+                assert!(!waits(&a, &b), "{how}: a waits on what was stopped");
                 if how == "answered" {
-                    let woken = gets(&b, line);
-                    assert!(woken.contains(&format!("[crew handoff from:{c}]")) && !woken.contains("finish"), "{woken}");
-                    answers(&b, "c가 답했어요");
-                    gets(&a, "c가 답했어요");
-                    answers(&a, "네");
-                    nothing_runs(&[&a, &b, &c]);
-                } else {
-                    eventually(SOON, "b's chat does not say so", || {
-                        crate::transcript::messages(&b).iter().any(|m| m.text.contains(line))
-                    });
+                    // It is not lost with a restart, and starts nothing then.
+                    restart(&[&a, &b, &c]);
+                    pump_inbox(&b);
                     std::thread::sleep(Duration::from_millis(500));
-                    assert_eq!(prompts_of(&b).len(), 1, "{how}, in turn {in_turn}: b was started again");
-                    assert!(!waits(&a, &b), "{how}: a waits on what was stopped");
-                    send_agent(&b, "다음 말").unwrap();
-                    let next = gets(&b, "다음 말");
-                    assert!(next.contains(line), "{how}: {next}");
-                    assert!(!next.contains("finish it"), "{how}: {next}");
-                    answers(&b, "알겠어요");
-                    wait_idle(&b);
-                    assert_eq!(prompts_of(&b).len(), 2, "{how}");
+                    assert_eq!(prompts_of(&b).len(), 1, "in turn {in_turn}: the restart started b");
+                }
+                send_agent(&b, "다음 말").unwrap();
+                let next = gets(&b, "다음 말");
+                assert_eq!(next.matches(line).count(), 1, "{how}: {next}");
+                assert!(!next.contains("finish it"), "{how}: {next}");
+                answers(&b, "알겠어요");
+                wait_idle(&b);
+                assert_eq!(prompts_of(&b).len(), 2, "{how}");
+                assert_eq!(rows(), 1, "{how}: said twice");
+                if how == "answered" {
+                    // What it asks from now on wakes it as before.
+                    tell_agent(&a, &b, "b의 새 일").unwrap();
+                    gets(&b, "b의 새 일");
+                    asks(&b, &[(&c, "c에게 새 물음")], "새로 물어봤어요");
+                    gets(&c, "c에게 새 물음");
+                    answers(&c, "c의 새 답");
+                    let woken = gets(&b, "c의 새 답");
+                    assert!(woken.contains(&format!("[crew handoff from:{c}]")) && !woken.contains(line), "{woken}");
                 }
                 part(&[&a, &b, &c]);
             });
         }
     }
+}
+
+/// The user gave b the work, and stopped it. c's answer wakes it, as it always
+/// did: the user is in that chat.
+#[test]
+fn an_answer_for_the_users_own_work_wakes_a_stopped_bot() {
+    paths::testing::with_home("answers-user-work", || {
+        let (_over, [b, c]) = team(["b", "c"]);
+        send_agent(&b, "b의 일").unwrap();
+        gets(&b, "b의 일");
+        asks(&b, &[(&c, "c에게 물음")], "물어봤어요");
+        gets(&c, "c에게 물음");
+        wait_idle(&b);
+        interrupt_turn(&b).unwrap();
+        answers(&c, "c의 답");
+        assert!(gets(&b, "c의 답").contains(&format!("[crew handoff from:{c}]")));
+        answers(&b, "네");
+        nothing_runs(&[&b, &c]);
+        part(&[&b, &c]);
+    });
 }
 
 /// The bot in the middle goes while it waits. The one above it hears so when
