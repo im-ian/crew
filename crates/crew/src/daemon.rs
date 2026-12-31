@@ -21836,8 +21836,10 @@ exec sleep 5"#;
             let answer = r#"'{"type":"text","data":"네"}' '{"type":"end","stopReason":"end_turn"}'"#;
             let script = format!(
                 r#"printf '%s\n' "$@" > '{calls}'
-case "$*" in
-*압축하고멈춤*) printf '%s\n' '{{"type":"auto_compact_completed"}}'; exec sleep 30 ;;
+all="$*"
+# A recap of another AI's turn quotes earlier messages: only what follows it counts.
+case "${{all##*</chat>}}" in
+*압축하고멈춤*) printf '%s\n' '{{"type":"auto_compact_completed"}}' '{{"type":"text","data":"멈추기 전"}}'; exec sleep 30 ;;
 *압축해*) printf '%s\n' '{{"type":"auto_compact_completed"}}' {answer} ;;
 *한도*) printf '%s\n' '{{"type":"error","message":"usage limit reached"}}' ;;
 *) printf '%s\n' {answer} ;;
@@ -21938,15 +21940,27 @@ esac
             }
             crate::fallback::clear_limited("grok");
             crate::fallback::save(&[]).unwrap();
-            let call = told(&turn("여덟"));
+            let call = turn("여덟");
+            assert!(call.contains("</chat>"), "no recap of the other AI's turn: {call}");
+            let call = told(&call);
             assert!(call.contains("<added>\n자리비운동안\n</added>"), "{call}");
 
             // A new session has the whole memory in its instructions and no
             // note, also after a first turn that was stopped.
-            crate::headless::clear_session(&bot);
+            crate::headless::forget_session(&headless_of(&bot).unwrap()).unwrap();
+            let said = || {
+                let mut count = 0;
+                crate::transcript::find_last(&bot, |m| {
+                    count += usize::from(m.text == "멈추기 전");
+                    None::<()>
+                });
+                count
+            };
+            let before = said();
             let _ = fs::remove_file(&calls);
             send_agent(&bot, "압축하고멈춤").unwrap();
-            wait_for("the new session did not start", &|| calls.exists() && seen.exists() && folded());
+            // Stopped only once it has spoken: a silent prompt goes back in line.
+            wait_for("the new session did not speak", &|| said() > before);
             let first = fs::read_to_string(&calls).unwrap();
             for line in ["옛줄 00", "봇이쓴줄", "사용자줄", "자리비운동안"] {
                 assert!(first.contains(line), "{line}: {first}");
