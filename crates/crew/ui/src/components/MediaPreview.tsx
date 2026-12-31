@@ -11,7 +11,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api";
-import { canWriteClipboardImage, writeClipboardImage, type ClipboardPicture } from "../clipboard";
+import { canWriteClipboardImage } from "../clipboard";
+import { copyPicture as copyToClipboard } from "../pictureCopy";
 import { holdBack } from "../backClose";
 import { imageStep } from "../imageAlbum";
 import {
@@ -185,58 +186,6 @@ export function composerInset(composer: { top: number; bottom: number } | null):
   return Math.max(0, Math.round(composer.bottom - composer.top));
 }
 
-/**
- * Turns the canvas so the next `drawImage(bitmap, 0, 0)` matches the preview's
- * `rotate(quarters * 90deg)`, which is clockwise. Zero leaves the canvas alone.
- */
-export function orientCanvas(
-  ctx: { translate: (x: number, y: number) => void; rotate: (radians: number) => void },
-  width: number,
-  height: number,
-  quarters: number,
-) {
-  const q = ((quarters % 4) + 4) % 4;
-  if (q === 1) {
-    ctx.translate(height, 0);
-    ctx.rotate(Math.PI / 2);
-  } else if (q === 2) {
-    ctx.translate(width, height);
-    ctx.rotate(Math.PI);
-  } else if (q === 3) {
-    ctx.translate(0, width);
-    ctx.rotate(-Math.PI / 2);
-  }
-}
-
-/** The picture as it is on screen, turned quarters included, ready to copy. */
-async function rasterize(src: string, quarters: number): Promise<ClipboardPicture> {
-  const res = await fetch(src);
-  if (!res.ok) throw new Error(String(res.status));
-  const bitmap = await createImageBitmap(await res.blob());
-  try {
-    const q = ((quarters % 4) + 4) % 4;
-    const odd = q % 2 === 1;
-    const canvas = document.createElement("canvas");
-    canvas.width = odd ? bitmap.height : bitmap.width;
-    canvas.height = odd ? bitmap.width : bitmap.height;
-    if (canvas.width === 0 || canvas.height === 0) throw new Error("empty");
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("no canvas");
-    orientCanvas(ctx, bitmap.width, bitmap.height, q);
-    ctx.drawImage(bitmap, 0, 0);
-    const png = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("png"))), "image/png");
-    });
-    // The phone only needs the PNG. Raw pixels are what the desktop clipboard takes.
-    const rgba = isWeb()
-      ? new Uint8Array()
-      : new Uint8Array(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
-    return { rgba, width: canvas.width, height: canvas.height, png };
-  } finally {
-    bitmap.close();
-  }
-}
-
 function blobData(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -362,21 +311,14 @@ export function MediaPreview({
   const turnedRef = useRef(false);
   turnedRef.current = quarters % 2 === 1;
   const copyTimer = useRef<number | undefined>(undefined);
-  const copyGen = useRef(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const copyPicture = useCallback(() => {
     if (!shot || shot.kind !== "image" || noPicture || !canWriteClipboardImage()) return;
-    const gen = ++copyGen.current;
     const key = `${shot.src}:${quarters}`;
-    // A slower earlier copy must not replace the picture copied last.
-    const pending = rasterize(shot.src, quarters).then((picture) => {
-      if (copyGen.current !== gen) throw new Error("stale");
-      return picture;
-    });
-    void writeClipboardImage(pending).then(
-      () => {
-        if (copyGen.current !== gen) return;
+    void copyToClipboard(shot.src, quarters).then(
+      (copied) => {
+        if (!copied) return;
         setCopiedKey(key);
         window.clearTimeout(copyTimer.current);
         copyTimer.current = window.setTimeout(() => setCopiedKey(null), 1200);
@@ -1244,6 +1186,8 @@ export function MediaPreview({
               src={openedPath && openedPath !== shot.path ? shownSrc(openedPath) : shot.src}
               alt={shot.alt}
               draggable={false}
+              // The file menu copies it as it is turned here.
+              data-quarters={quarters || undefined}
               onError={() => {
                 // The original we swapped in is gone: stay on the copy, and do not
                 // draw the boxes on it. A picture opened on its own address

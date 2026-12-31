@@ -46,6 +46,8 @@ export function folderOf(path: string): string {
 
 export type FileMenuActions = {
   open: () => void;
+  /** Only for a picture, where this screen can put one on the clipboard. */
+  copyImage?: () => void;
   openWith: () => void;
   reveal: () => void;
   copyPath: () => void;
@@ -93,6 +95,7 @@ export function fileMenuItems(o: {
   }
   items.push(
     { type: "sep" },
+    ...(on.copyImage ? [action(Copy, t("image.copy"), on.copyImage, { disabled })] : []),
     action(Copy, t("fileMenu.copyPath"), on.copyPath),
     action(Copy, t("fileMenu.copyName"), on.copyName),
     action(Copy, t("fileMenu.copyFolder"), on.copyFolder),

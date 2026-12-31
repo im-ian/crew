@@ -1,5 +1,6 @@
 // The secret card reads text with readClipboard. A refusal throws, and the
-// card falls back to ⌘V. The preview writes a picture with writeClipboardImage.
+// card falls back to ⌘V. The preview and the file menu copy a picture with
+// copyPicture (pictureCopy.ts).
 // The desktop app goes through Tauri's clipboard plugin. The phone's page goes
 // through the browser, which may ask or refuse.
 import { isWeb } from "./web";
