@@ -1665,10 +1665,120 @@ describe("an answered card in the chat", () => {
     }
   });
 
-  it("does not fold while held or while it waits in line, nor outside the chat", () => {
+  describe("whose answer waits in the bot's line", () => {
+    const agents = [{ id: "bot-1", name: "설계자" }] as never;
+    const waiting = (over: Partial<ChoiceCardData> = {}) => answered({ delivery: "queued", answer_row: "r1", ...over });
+    const view = (card: ChoiceCardData, onAnswer = vi.fn(), wait = true) => (
+      <ChoiceCard card={card} agents={agents} asker="bot-1" onAnswer={onAnswer} foldable answerWaiting={wait} />
+    );
+    const draw = (card: ChoiceCardData, onAnswer = vi.fn(), wait = true) => act(() => root?.render(view(card, onAnswer, wait)));
+    const isFolded = () => !!host!.querySelector(".choice-card.is-folded");
+    const button = (label: string) => [...host!.querySelectorAll("button")].find((b) => b.textContent === label);
+    const press = (label: string) => act(() => button(label)!.click());
+
+    it("folds to the same line, with the waiting note and its button outside the fold", () => {
+      mount(view(waiting()));
+      expect(isFolded()).toBe(true);
+      expect(fold()?.textContent).toContain("‘새로 짜기’로 답했어요.");
+      expect(host!.querySelector(".choice-status")?.textContent).toContain("진행 중인 작업이 완료되면 질문 카드를 확인할게요.");
+      expect(host!.querySelectorAll(".choice-status")).toHaveLength(1);
+      expect(button("수정")!.closest("[inert]")).toBeNull();
+      click(".choice-fold");
+      expect(isFolded()).toBe(false);
+      expect(button("수정")!.closest("[inert]")).toBeNull();
+      click(".choice-fold");
+      expect(isFolded()).toBe(true);
+    });
+
+    it("folds as soon as the answer is given", () => {
+      const card = waiting();
+      mount(view({ ...card, state: "pending", delivery: undefined, answer_row: undefined }));
+      expect(fold()).toBeNull();
+      draw(card);
+      expect(isFolded()).toBe(true);
+    });
+
+    it("opens to change the answer, and folds again when it is kept or sent", async () => {
+      const onAnswer = vi.fn(async () => undefined);
+      const card = waiting();
+      mount(view(card, onAnswer));
+      press("수정");
+      expect(fold()).toBeNull();
+      expect(host!.querySelector("[inert]")).toBeNull();
+      press("그대로 두기");
+      expect(isFolded()).toBe(true);
+      press("수정");
+      await act(async () => host!.querySelector<HTMLElement>(".choice-option")!.click());
+      if (!onAnswer.mock.calls.length) await act(async () => host!.querySelector<HTMLElement>(".choice-submit")!.click());
+      expect(onAnswer).toHaveBeenCalledTimes(1);
+      expect(isFolded()).toBe(true);
+    });
+
+    it("grows no taller than it was on its way to one line", async () => {
+      vi.useFakeTimers();
+      const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(320);
+      try {
+        const card = waiting();
+        const cap = () => host!.querySelector<HTMLElement>(".choice-card")!.style.maxHeight;
+        mount(view({ ...card, state: "pending", delivery: undefined, answer_row: undefined }));
+        expect(cap()).toBe("");
+        await act(async () => host!.querySelector<HTMLElement>(".choice-option")!.click());
+        await act(async () => host!.querySelector<HTMLElement>(".choice-submit")?.click());
+        expect(cap()).toBe("320px");
+        draw(card);
+        expect(cap()).toBe("320px");
+        act(() => void vi.advanceTimersByTime(300));
+        expect(cap()).toBe("");
+        // Held, or gone at once, it says so at its full height.
+        for (const delivery of ["held", "read"] as const) {
+          const next = waiting();
+          act(() => root?.unmount());
+          root = createRoot(host!);
+          draw({ ...next, state: "pending", delivery: undefined, answer_row: undefined });
+          await act(async () => host!.querySelector<HTMLElement>(".choice-option")!.click());
+          await act(async () => host!.querySelector<HTMLElement>(".choice-submit")?.click());
+          draw({ ...next, delivery, held_until: delivery === "held" ? Date.now() + 3000 : undefined });
+          expect(cap()).toBe("");
+        }
+      } finally {
+        height.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays folded when the answer goes, and its note slides away", () => {
+      vi.useFakeTimers();
+      try {
+        const card = waiting();
+        mount(view({ ...card, state: "pending", delivery: undefined }));
+        draw(card);
+        draw({ ...card, delivery: "read" }, vi.fn(), false);
+        expect(isFolded()).toBe(true);
+        const tail = host!.querySelector(".choice-fold-tail")!;
+        expect(tail.hasAttribute("inert")).toBe(true);
+        act(() => void vi.advanceTimersByTime(20));
+        expect(tail.classList.contains("is-leaving")).toBe(true);
+        expect(tail.textContent).toContain("진행 중인 작업이");
+        act(() => void vi.advanceTimersByTime(300));
+        expect(host!.querySelector(".choice-fold-tail")).toBeNull();
+        expect(isFolded()).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("leaves a card the user opened open when the answer goes", () => {
+      const card = waiting();
+      mount(view(card));
+      click(".choice-fold");
+      draw({ ...card, delivery: "read" }, vi.fn(), false);
+      expect(isFolded()).toBe(false);
+      expect(host!.querySelector(".choice-status")?.textContent).toBe("설계자에게 전달했어요.");
+    });
+  });
+
+  it("does not fold while held, nor outside the chat", () => {
     mount(<ChoiceCard card={answered({ delivery: "held", held_until: Date.now() + 8000 })} agents={[]} asker={null} onAnswer={vi.fn()} foldable />);
-    expect(fold()).toBeNull();
-    act(() => root?.render(<ChoiceCard card={answered({ delivery: "queued", answer_row: "r" })} agents={[]} asker={null} onAnswer={vi.fn()} foldable answerWaiting />));
     expect(fold()).toBeNull();
     act(() => root?.render(<ChoiceCard card={answered()} agents={[]} asker={null} showAllOptions />));
     expect(fold()).toBeNull();
