@@ -334,3 +334,9 @@ import { SettingRow, SettingSwitch, SettingsGroup } from "./Field";
 1. 이미 있는 컴포넌트(`SettingRow`, `Seg`, `Select`, `Modal`, `BottomSheet`, `SelectSheet`, `CloseButton`, `CopyButton`)로 만들 수 있는지 봐요.
 2. 값은 토큰으로 써요. 새 토큰이 필요하면 다크 `:root`와 라이트 `html[data-theme="light"]`에 둘 다 넣어요.
 3. 라이트·다크, 데스크톱·폰(640px 아래) 네 가지를 헤드리스로 찍어 봐요. 창을 띄우지 않아요.
+
+## 전달한 메시지
+
+- 받은 채팅에서는 내 말풍선 안의 상자(`.forward-card`)예요. 제목 줄은 아이콘, 얼굴, "{name}의 메시지", 시각이고 누르면 원래 메시지로 가요. 원래 것이 없으면 "원래 메시지를 찾을 수 없어요."를 보여 줘요.
+- 글은 세 줄까지 보이고 "모두 보기"/"접기"로 펼쳐요. 사진과 파일은 접히는 글 아래에 따로 있어요. 다른 PC의 봇에게 간 상자에는 파일이 가지 않았다고 적어요.
+- 원래 메시지 아래에는 받은 봇마다 "{name}에게 전달했어요." 한 줄(`.forwarded-to`)이 있고, 누르면 그 봇의 가장 새 전달 메시지로 가요.

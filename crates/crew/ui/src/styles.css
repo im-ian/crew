@@ -8390,7 +8390,8 @@ button.forward-card-head { cursor: pointer; }
 }
 .forward-card-head span:not(.avatar) { flex: none; opacity: 0.65; }
 .forward-card-words { margin-top: var(--space-4); font-size: 0.94em; }
-.forward-card-words.is-fold { max-height: calc(3em * var(--chat-leading, 1.5)); overflow: hidden; }
+.forward-card-words .md > :is(p, ul, ol, pre, blockquote) { margin: 0 0 var(--space-4); }
+.forward-card-words.is-fold { max-height: calc(3em * var(--chat-leading, 1.5) + var(--space-4)); overflow: hidden; }
 .forward-card-words.is-cut { mask-image: linear-gradient(#000 68%, transparent); }
 .forward-card-more {
   margin-top: var(--space-4);
@@ -8404,6 +8405,8 @@ button.forward-card-head { cursor: pointer; }
 }
 .forward-card-attached { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-6); }
 .forward-card-attached p { display: contents; }
+.forward-card-attached .md-gallery { display: flex; flex-wrap: wrap; gap: var(--space-6); width: auto; margin: 0; }
+.forward-card-attached .md-shot { flex: none; width: 76px; height: 52px; min-height: 0; margin: 0; aspect-ratio: auto; }
 .forward-card-attached img { width: 76px; height: 52px; margin: 0; border-radius: var(--radius-md); object-fit: cover; }
 .forward-card-unsent { margin-top: var(--space-4); font-size: var(--text-sm); opacity: 0.65; }
 /* Under an original: where it went. */
