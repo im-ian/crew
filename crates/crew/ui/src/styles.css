@@ -8354,6 +8354,72 @@ html[data-theme="light"] .file-src span {
 .forward-sheet .quick-switch-list { flex: 1; padding-inline: 0; }
 .forward-sheet .quick-switch-foot { display: none; }
 .forward-sheet .quick-switch-row { min-height: 44px; }
+/* A forwarded message inside mine. */
+.forward-card {
+  margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-6)) 0;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.forward-card + .forward-card { margin-top: var(--space-6); }
+.forward-card:not(:last-child) { margin-bottom: var(--space-8); }
+.forward-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+button.forward-card-head { cursor: pointer; }
+.forward-card-head > svg { flex: none; opacity: 0.7; }
+.forward-card-head > svg:last-child:not(:first-child) { margin-left: auto; }
+.forward-card-head .avatar { flex: none; width: 16px; height: 16px; font-size: var(--text-xs); }
+.forward-card-head b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+.forward-card-head span:not(.avatar) { flex: none; opacity: 0.65; }
+.forward-card-words { margin-top: var(--space-4); font-size: 0.94em; }
+.forward-card-words.is-fold { max-height: calc(3em * var(--chat-leading, 1.5)); overflow: hidden; }
+.forward-card-words.is-cut { mask-image: linear-gradient(#000 68%, transparent); }
+.forward-card-more {
+  margin-top: var(--space-4);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link-me);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.forward-card-attached { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-6); }
+.forward-card-attached p { display: contents; }
+.forward-card-attached img { width: 76px; height: 52px; margin: 0; border-radius: var(--radius-md); object-fit: cover; }
+/* Under an original: where it went. */
+.forwarded-to {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: fit-content;
+  padding: var(--space-4) 0 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.row.me .forwarded-to { margin-left: auto; }
 /* A quote being written: the pill a sent reply opens with, and a way off. */
 .reply-draft {
   display: flex;

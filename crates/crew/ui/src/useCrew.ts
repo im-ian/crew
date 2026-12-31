@@ -678,6 +678,15 @@ export function useCrew() {
     void refreshMessages();
   }
 
+  /** A forwarded message's card: to the original, or a word that it is not there. */
+  async function openForwardOrigin(chat: string, id: string) {
+    const known = agentsRef.current.some((a) => a.id === chat);
+    const page = known ? await api.getMessagesPage(chat, { tail: 1, need: id }).catch(() => null) : null;
+    // A read that failed says nothing about the row: the jump looks for it itself.
+    if (known && (!page || page.messages.some((m) => m.id === id))) selectAgent(chat, id);
+    else showToast(t("forward.gone"), "warn");
+  }
+
   function openPane(id: string, tab: PaneTab) {
     const a = agentsRef.current.find((x) => x.id === id);
     // A teammate's bot has no settings, routines or memory on this PC.
@@ -2625,6 +2634,7 @@ export function useCrew() {
     highlightId,
     highlightPart,
     clearHighlight: () => setHighlightId(null),
+    openForwardOrigin,
     highlightMessage: (id: string) => {
       setStick(false);
       setHighlightId(id);

@@ -23,6 +23,7 @@ import { SkillsPane } from "./components/SkillsPane";
 import { ShortcutHelp } from "./components/ShortcutHelp";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { ForwardLabel } from "./components/Forward";
+import { ForwardTrail } from "./components/ForwardCard";
 import type { Forward } from "./forward";
 import { loadRecent, pushRecent, saveRecent } from "./quickSwitch";
 import { Sidebar } from "./components/Sidebar";
@@ -1071,81 +1072,88 @@ export function App() {
           onClose={onClose}
           onOpenRail={mobile ? () => setRailOpen(true) : undefined}
         />
-        <ChatThread
-          messages={liveRows ?? rows ?? crew.messages}
+        <ForwardTrail
+          chat={crew.selectedKind === "agent" ? crew.selected : null}
           agents={crew.agents}
-          selected={crew.selected}
-          selectedKind={crew.selectedKind}
-          currentAgent={crew.currentAgent}
-          stick={crew.stick}
-          onStick={crew.setStick}
-          streaming={
-            crew.selectedKind === "agent" &&
-            !watchHoldsSend(crew.currentAgent) &&
-            (crew.currentAgent?.status === "working" ||
-              crew.currentAgent?.status === "blocked")
-          }
-          onSelectAgent={crew.selectAgent}
-          onApprove={(allow, id, always) =>
-            void crew.approveAgent(allow, id, !!always)
-          }
-          onCancelQueued={(id) => void crew.cancelQueued(id)}
-          queueActs={crew.queueActs}
-          onEditQueued={(id, text, replies, skills, forwards) =>
-            composerRef.current?.edit(id, text, replies, skills, forwards)
-          }
-          onSendQueued={(id) => void crew.sendQueued(id)}
-          queuePick={queuePick}
-          enterSends={rows && !liveRows ? null : waitingAnswer(crew.messages)}
-          onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note, spawn) =>
-            crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, note, spawn)
-          }
-          onUndoAnswer={(agentId, messageId) => crew.undoAnswer(agentId, messageId)}
-          onSendHeldNow={(agentId, messageId) => crew.sendHeldNow(agentId, messageId)}
-          onSnooze={(agentId, messageId, until, when) => crew.snoozeChoice(agentId, messageId, until, when)}
-          onHandOff={(agentId, messageId, to, note) => crew.handOffChoice(agentId, messageId, to, note)}
-          highlightId={crew.highlightId}
-          highlightPart={crew.highlightPart}
-          onHighlightDone={crew.clearHighlight}
-          openedRead={crew.openedRead}
-          ready={!!liveRows || !!rows || crew.messagesFor === crew.selected}
-          jumpSeq={jumpSeq}
-          olderRows={liveRows || !rows ? crew.olderRows : 0}
-          onLoadOlder={crew.loadOlder}
-          outsideAskId={crew.outsideAskId}
-          onReply={(target) => composerRef.current?.replyTo(target)}
-          onForward={setForwarding}
-          onBookmark={
-            crew.selectedKind === "agent" && crew.selected
-              ? (msg, on, part) => crew.setBookmark(crew.selected!, msg, on, part)
-              : undefined
-          }
-          onJump={crew.highlightMessage}
-          peekFocus={peekOpen ? peek?.focus[0] ?? null : null}
-          onPeek={togglePeek}
-          showTools={showTools}
-          onOpenRoutines={
-            crew.currentAgent?.remote
-              ? undefined
-              : () => {
-                  if (crew.selected) crew.openRoutines(crew.selected);
-                }
-          }
-          onOpenSkill={
-            crew.currentAgent?.remote
-              ? undefined
-              : (name) => {
-                  setSkillAt(name);
-                  setSkillsOpen(true);
-                }
-          }
-          split={!!view}
-          lookAtCaret={
-            crew.currentAgent?.status !== "working" &&
-            crew.currentAgent?.status !== "blocked" &&
-            crew.currentAgent?.status !== "exited"
-          }
-        />
+          onOpenOrigin={(chat, id) => void crew.openForwardOrigin(chat, id)}
+          onOpenSent={(to, row) => crew.selectAgent(to, row)}
+        >
+          <ChatThread
+            messages={liveRows ?? rows ?? crew.messages}
+            agents={crew.agents}
+            selected={crew.selected}
+            selectedKind={crew.selectedKind}
+            currentAgent={crew.currentAgent}
+            stick={crew.stick}
+            onStick={crew.setStick}
+            streaming={
+              crew.selectedKind === "agent" &&
+              !watchHoldsSend(crew.currentAgent) &&
+              (crew.currentAgent?.status === "working" ||
+                crew.currentAgent?.status === "blocked")
+            }
+            onSelectAgent={crew.selectAgent}
+            onApprove={(allow, id, always) =>
+              void crew.approveAgent(allow, id, !!always)
+            }
+            onCancelQueued={(id) => void crew.cancelQueued(id)}
+            queueActs={crew.queueActs}
+            onEditQueued={(id, text, replies, skills, forwards) =>
+              composerRef.current?.edit(id, text, replies, skills, forwards)
+            }
+            onSendQueued={(id) => void crew.sendQueued(id)}
+            queuePick={queuePick}
+            enterSends={rows && !liveRows ? null : waitingAnswer(crew.messages)}
+            onAnswerChoice={(agentId, messageId, answers, values, others, closed, attachments, note, spawn) =>
+              crew.answerChoice(agentId, messageId, answers, values, others, closed, attachments, note, spawn)
+            }
+            onUndoAnswer={(agentId, messageId) => crew.undoAnswer(agentId, messageId)}
+            onSendHeldNow={(agentId, messageId) => crew.sendHeldNow(agentId, messageId)}
+            onSnooze={(agentId, messageId, until, when) => crew.snoozeChoice(agentId, messageId, until, when)}
+            onHandOff={(agentId, messageId, to, note) => crew.handOffChoice(agentId, messageId, to, note)}
+            highlightId={crew.highlightId}
+            highlightPart={crew.highlightPart}
+            onHighlightDone={crew.clearHighlight}
+            openedRead={crew.openedRead}
+            ready={!!liveRows || !!rows || crew.messagesFor === crew.selected}
+            jumpSeq={jumpSeq}
+            olderRows={liveRows || !rows ? crew.olderRows : 0}
+            onLoadOlder={crew.loadOlder}
+            outsideAskId={crew.outsideAskId}
+            onReply={(target) => composerRef.current?.replyTo(target)}
+            onForward={setForwarding}
+            onBookmark={
+              crew.selectedKind === "agent" && crew.selected
+                ? (msg, on, part) => crew.setBookmark(crew.selected!, msg, on, part)
+                : undefined
+            }
+            onJump={crew.highlightMessage}
+            peekFocus={peekOpen ? peek?.focus[0] ?? null : null}
+            onPeek={togglePeek}
+            showTools={showTools}
+            onOpenRoutines={
+              crew.currentAgent?.remote
+                ? undefined
+                : () => {
+                    if (crew.selected) crew.openRoutines(crew.selected);
+                  }
+            }
+            onOpenSkill={
+              crew.currentAgent?.remote
+                ? undefined
+                : (name) => {
+                    setSkillAt(name);
+                    setSkillsOpen(true);
+                  }
+            }
+            split={!!view}
+            lookAtCaret={
+              crew.currentAgent?.status !== "working" &&
+              crew.currentAgent?.status !== "blocked" &&
+              crew.currentAgent?.status !== "exited"
+            }
+          />
+        </ForwardTrail>
       </section>
     );
   }

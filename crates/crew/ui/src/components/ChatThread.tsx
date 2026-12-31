@@ -146,6 +146,7 @@ import { ReplyQuotes } from "./ReplyQuotes";
 import { BookmarkButton, BookmarkMark, BookmarkProvider, CardRow, ShotMarks, useBookmark, useCardBookmark } from "./Bookmarks";
 import { CopyButton } from "./CopyButton";
 import { ForwardButton, ForwardContext } from "./Forward";
+import { ForwardCard, ForwardedTo } from "./ForwardCard";
 import { forwardsOf, type Forward as Forwarded } from "../forward";
 import { MdBody } from "./MdBody";
 import { ChoiceCompare } from "./ChoiceCompare";
@@ -2392,6 +2393,7 @@ function IncomingView({
           ),
         )}
         {queued ? <QueueWait /> : null}
+        <ForwardedTo id={m.id} />
         {(m.choice && !routed) || m.secret || m.approval ? (
           <CardRow id={m.id} time={<MsgTime ts={m.ts} />}>
           {m.choice && !routed ? (
@@ -5108,7 +5110,7 @@ function Bubble({
   // Drawn at once, before the daemon has it. Its row has no id to reply to yet.
   const sending = appearance === "sending";
   // Picked skills are drawn as chips; copied and quoted, each is its `/name`.
-  const { replies, body } = splitReplies(markSkills(text, m.skills));
+  const { replies, forwards, body } = splitReplies(markSkills(text, m.skills));
   const parts = splitBubbles(body);
   const media = parts.filter((part) => isMediaBlock(part));
   const prose = parts.filter((part) => !isMediaBlock(part)).join("\n\n");
@@ -5120,7 +5122,9 @@ function Bubble({
   const badges = new Map(sent.badges.map((badge) => [badge.key, badge.count]));
   const noteCopy = regionCopy(sent.groups, t("thread.regionMarked"));
   // Inside the balloon when the reply is words only; a picture comes first.
-  const quoteInside = !!shown.length && !media.length && !!prose.trim();
+  const quoteInside = !!shown.length && !media.length && !!(prose.trim() || forwards.length);
+  // A forward with nothing written under it is copied and replied to as its own words.
+  const words = plainSkills(prose).trim() || forwards.map((f) => f.text).join("\n\n");
   const cls =
     "bubble md" + (caret ? " streaming" : "") + (queued ? " queued" : "");
   return (
@@ -5165,7 +5169,7 @@ function Bubble({
             </MediaRow>
           </RegionBadgeContext.Provider>
         ) : null}
-        {prose.trim() || sent.groups.length ? (
+        {prose.trim() || sent.groups.length || forwards.length ? (
           <div className="bubble-row">
             <MdBody
               className={cls}
@@ -5177,11 +5181,14 @@ function Bubble({
               skills={m.skills}
               marksAgent={currentAgent?.id}
               lead={
-                quoteInside || sent.groups.length ? (
+                quoteInside || sent.groups.length || forwards.length ? (
                   <>
                     {quoteInside ? (
                       <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} marksAgent={currentAgent?.id} />
                     ) : null}
+                    {forwards.map((forward, i) => (
+                      <ForwardCard key={i} forward={forward} baseDir={workDir(currentAgent)} />
+                    ))}
                     {sent.groups.length ? (
                       <RegionNotes groups={sent.groups} beforeComment={!!prose.trim()} agent={currentAgent?.id} messageId={m.id} />
                     ) : null}
@@ -5192,16 +5199,17 @@ function Bubble({
             <BookmarkMark id={m.id} />
             <MsgActions
               id={m.id}
-              copy={[noteCopy, plainSkills(prose).trim()].filter(Boolean).join("\n\n")}
+              copy={[noteCopy, words].filter(Boolean).join("\n\n")}
               ts={m.ts}
               onReply={
                 onReply && !sending
-                  ? () => onReply(makeReply({ ...m, text: plainSkills(prose).trim() || noteCopy }, agents, t))
+                  ? () => onReply(makeReply({ ...m, text: words || noteCopy }, agents, t))
                   : undefined
               }
             />
           </div>
         ) : null}
+        <ForwardedTo id={m.id} />
         {queued ? (
           <QueueWait
             act={queueAct}
