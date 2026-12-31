@@ -1086,11 +1086,14 @@ pub enum Event {
         items: Vec<BookmarkItem>,
     },
     /// A login's screen as text, and how it stands: running, done, failed,
-    /// cancelled, or none before one ran. Never stored.
+    /// cancelled, or none before one ran. Never stored. `step` is where a
+    /// running one is (`login::Screen`), empty from an older daemon.
     LoginScreen {
         cli: String,
         text: String,
         state: String,
+        #[serde(default)]
+        step: String,
     },
     /// `messages` are the chat's rows from index `start` of `total`. `rev`
     /// names the rows as they are now; `unchanged` says they are the ones

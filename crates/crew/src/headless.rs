@@ -1308,6 +1308,7 @@ fn run_turn(
     // bot's own CLI runs on an API key. A key and a login never share one.
     let slot = cfg.own_slot();
     let keyed = cfg.key_name().is_some();
+    let login_mark = crate::login::mark(&program);
     let own_key = crate::fallback::own_key_env(&cfg);
     let place = crate::worktree::place_for(&cfg.id, &crate::config::Config::default_cwd(&cfg));
     let cwd = place.cwd.clone();
@@ -1627,8 +1628,22 @@ fn run_turn(
         }
     }
     if auth_hit {
-        crate::login::note_needed(&session.id, &program, cfg.display_name());
-        if !own_only {
+        let said = result.as_ref().ok().and_then(|o| o.error.clone()).unwrap_or_default();
+        let cmd0 = crate::daemon::login_cmd(&cfg);
+        // Asks the CLI, which takes a while: a stop can land meanwhile.
+        let judged = crate::login::judge(&session.id, &program, &cmd0, &said);
+        if is_stale(&session, generation) {
+            crate::transcript::end_turn_gen(&session.id, Some(turn));
+            return;
+        }
+        let again = match judged {
+            crate::login::Refusal::SendAgain => Some(said.as_str()),
+            crate::login::Refusal::Login { refused } => {
+                crate::login::note_needed(&session.id, &program, &cmd0, cfg.display_name(), refused);
+                None
+            }
+        };
+        if !own_only && again.is_none() {
             if let Some(fell) = run_on_fallback(
                 &session,
                 &cfg,
@@ -1656,7 +1671,7 @@ fn run_turn(
                 return;
             }
         }
-        if give_back_for_login(&session, generation) {
+        if give_back_for_login(&session, generation, again) {
             return;
         }
         if is_stale(&session, generation) {
@@ -1805,6 +1820,9 @@ fn run_turn(
             // Its own CLI answered: the limit is over, and what it missed is told.
             if outcome.got_text && !dead {
                 crate::fallback::clear_limited(&slot);
+                if !keyed && outcome.error.is_none() {
+                    crate::login::answered(&session.id, &program, login_mark);
+                }
                 crate::fallback::clear_told(&session.id);
                 if missed_since.is_some() {
                     crate::fallback::clear_since(&session.id);
@@ -1976,8 +1994,10 @@ pub(crate) fn is_transient_error(text: &str) -> bool {
 }
 
 /// The turn failed for its CLI's sign-in: the prompt goes back to the front
-/// and waits for the login. `false` when the turn is no longer this one.
-fn give_back_for_login(session: &Arc<HeadlessSession>, generation: u64) -> bool {
+/// and waits for the login. With `again`, the error of a CLI that is signed in
+/// after all, it goes at once, on the same session. `false` when the turn is
+/// no longer this one.
+fn give_back_for_login(session: &Arc<HeadlessSession>, generation: u64, again: Option<&str>) -> bool {
     let pulled = {
         let Ok(mut inner) = session.inner.lock() else {
             return false;
@@ -1989,7 +2009,10 @@ fn give_back_for_login(session: &Arc<HeadlessSession>, generation: u64) -> bool 
     };
     drop(pulled.child);
     if let Some(flight) = pulled.unheard {
-        crate::daemon::wait_for_login(&session.id, flight);
+        match again {
+            Some(error) => crate::daemon::retry_failed_turn(&session.id, flight, error),
+            None => crate::daemon::wait_for_login(&session.id, flight),
+        }
     }
     if pulled.live.is_some() {
         live::close(session);
