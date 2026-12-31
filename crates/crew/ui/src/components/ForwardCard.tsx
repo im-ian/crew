@@ -42,7 +42,7 @@ export function ForwardTrail({
     if (!chat) return;
     let live = true;
     api.forwards(chat).then(
-      (items) => live && setRead({ chat, items }),
+      (items) => live && setRead({ chat, items: Array.isArray(items) ? items : [] }),
       // A daemon from before forwarding has no list.
       () => {},
     );
