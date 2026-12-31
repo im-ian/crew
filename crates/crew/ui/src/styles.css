@@ -5790,6 +5790,8 @@ button.choice-option:active:not(:disabled) .choice-badge {
   align-items: center;
   width: 100%;
   min-height: 22px;
+  /* On top of the head's gap: 8px above the title, 4px between the lines below. */
+  margin-bottom: var(--space-4);
 }
 .choice-cmp-name {
   font-size: var(--text-md);
