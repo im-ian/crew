@@ -1287,6 +1287,20 @@ mod tests {
             .any(|m| m.text.contains(text))
     }
 
+    /// Waits until `id`'s turn is over and has let go of it. `wait_idle` is
+    /// too early for a tick that must find the bot free: a turn that just went
+    /// idle still looks through the bot's queue, and `working` sees that as a
+    /// start for as long as it takes. The turn is counted until after that.
+    fn wait_let_go(id: &str) {
+        let session = match agents().lock().unwrap().get(id).cloned() {
+            Some(super::LiveAgent::Headless(session)) => session,
+            _ => panic!("{id} is not headless"),
+        };
+        eventually(Duration::from_secs(10), "its turn never let go", || {
+            !crate::headless::turn_busy(&session) && !working(id)
+        });
+    }
+
     fn forget_track(id: &str) {
         tracks().lock().unwrap().remove(id);
     }
@@ -1348,7 +1362,7 @@ mod tests {
                         })
                 },
             );
-            wait_idle(&lead);
+            wait_let_go(&lead);
             tick_at(t0 + 30 * MIN);
             assert!(!known_agent(&kid));
             assert!(perms::sub_of(&perms::load(), &kid).is_none());
@@ -1574,9 +1588,11 @@ mod tests {
             let blocker = paths::home_dir().join("archived-groups.json");
             std::fs::create_dir(&blocker).unwrap();
             tick_at(t0 + 28 * MIN);
-            wait_idle(&lead);
+            wait_let_go(&lead);
             tick_at(t0 + 30 * MIN);
             assert!(known_agent(&kid2), "not removed");
+            let retry_at = tracks().lock().unwrap()[&kid2].retry_at;
+            assert_eq!(retry_at, t0 + 30 * MIN + RETRY_MS, "it was tried, and failed");
             assert!(said(&kid2, "keep me"), "its chat is all there");
             std::fs::remove_dir(&blocker).unwrap();
             tick_at(t0 + 31 * MIN);
@@ -1627,7 +1643,7 @@ mod tests {
                         })
                 },
             );
-            wait_idle(&lead);
+            wait_let_go(&lead);
             tick_at(t1 + 30 * MIN);
             assert!(!known_agent(&kid));
             assert!(kept_dirs(&kid).is_empty(), "no copy kept");
@@ -1789,7 +1805,7 @@ mod tests {
             pin_idle(&kid, 30);
             let t0 = now_ms_u64();
             tick_at(t0 + 28 * MIN);
-            wait_idle(&lead);
+            wait_let_go(&lead);
             tick_at(t0 + 30 * MIN);
             assert!(!known_agent(&kid));
             assert!(!has_secret(&kid), "a cleared sub bot loses its secret at once");
@@ -1931,7 +1947,7 @@ mod tests {
             pin_idle(&kid, 30);
             let t0 = now_ms_u64();
             tick_at(t0 + 28 * MIN);
-            wait_idle(&lead);
+            wait_let_go(&lead);
             tick_at(t0 + 30 * MIN);
             assert!(!known_agent(&kid));
             archive_bot(&plain, false, None).unwrap();
@@ -2084,7 +2100,7 @@ mod tests {
                     .ok()
                     .is_some_and(|prompt| prompt.contains(&kid_heard) && prompt.contains("crew tell"))
             });
-            wait_idle(&lead);
+            wait_let_go(&lead);
             tick_at(due);
             assert!(!known_agent(&kid), "gone at the rest, not at a restart");
             remove_agent(&lead).unwrap();
