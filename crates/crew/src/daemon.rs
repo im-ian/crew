@@ -5065,16 +5065,17 @@ fn cancel_by_user(id: &str, msg_id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The card a tell hands over (`handoff_text`), when it is one.
+/// The card a tell hands over (`handoff_text`), when it is one. Only the line
+/// right under Crew's envelope counts: the same words further down are quoted.
 fn handed_card(text: &str) -> Option<&str> {
-    let head = text.lines().find(|l| l.starts_with("[crew handoff question from:"))?;
+    let head = text.strip_prefix("[crew from:user]\n[crew handoff question from:")?.lines().next()?;
     head.split_once(" · card ")?.1.strip_suffix(']')
 }
 
 /// Nothing waits on `bot`'s answer to `card` any more: the question leaves its
 /// inbox, row and all. False when `bot` has it already, so it has to be told.
 fn withdraw_question(bot: &str, card: &str) -> bool {
-    let rows: Vec<String> = inbox()
+    let mut rows: Vec<String> = inbox()
         .lock()
         .ok()
         .and_then(|map| {
@@ -5083,6 +5084,11 @@ fn withdraw_question(bot: &str, card: &str) -> bool {
             Some(asks.filter_map(|d| d.msg_id.clone()).collect())
         })
         .unwrap_or_default();
+    // What the user typed is theirs, even a pasted copy of a question.
+    if !rows.is_empty() {
+        let queued = crate::transcript::queued_rows(bot);
+        rows.retain(|row| queued.iter().any(|(m, _)| m.id == *row && m.role != Role::User));
+    }
     let mut gone = false;
     for row in rows {
         gone |= cancel_queued(bot, &row).is_ok();
@@ -20109,11 +20115,17 @@ fi"#,
                     .id;
                 hand_off_choice(&asker, &row, &helper, "").unwrap();
                 tell_agent("user", &helper, "뒤의 말").unwrap();
+                // The user pasting that question from a log is their own line.
+                let pasted = crate::protocol::envelope(
+                    "user",
+                    &format!("[crew handoff question from:{asker} · card {card_id}]\n붙여 넣은 로그"),
+                );
+                send_agent(&helper, &pasted).unwrap();
                 let waiting = || -> Vec<String> {
                     let map = inbox().lock().unwrap();
                     map.get(&helper).into_iter().flatten().map(|d| d.text.clone()).collect()
                 };
-                assert_eq!(waiting().len(), 3, "{case}: {:?}", waiting());
+                assert_eq!(waiting().len(), 4, "{case}: {:?}", waiting());
 
                 match case {
                     "closed" => drop(ask_close(&asker, None, false, "해결").unwrap()),
@@ -20127,11 +20139,12 @@ fi"#,
                 }
 
                 let left = waiting();
-                assert_eq!(left.len(), 2, "{case}: {left:?}");
+                assert_eq!(left.len(), 3, "{case}: {left:?}");
+                assert!(left[2].contains("붙여 넣은 로그"), "{case}: {left:?}");
                 assert!(left[0].ends_with("앞의 말") && left[1].ends_with("뒤의 말"), "{case}: {left:?}");
                 let rows = crate::transcript::messages(&helper);
-                assert!(!rows.iter().any(|m| m.text.contains(&card_id)), "{case}: the line stayed");
-                assert_eq!(rows.iter().filter(|m| m.queued).count(), 2, "{case}");
+                assert!(!rows.iter().any(|m| m.role != Role::User && m.text.contains(&card_id)), "{case}: the line stayed");
+                assert_eq!(rows.iter().filter(|m| m.queued).count(), 3, "{case}");
                 assert!(!load_waits(&helper).tells.iter().any(|t| t.text.contains(&card_id)), "{case}");
                 assert!(
                     !pending_handoffs().lock().unwrap().get(&helper).is_some_and(|q| q.iter().any(|h| h.text.contains(&card_id))),
@@ -20195,6 +20208,17 @@ fi"#,
             let stale = queue(&closed);
             let gone = queue("card-of-a-deleted-bot");
             let kept = queue(&open);
+            // The same words, typed by the user.
+            let pasted = crate::transcript::push_user(
+                &helper,
+                "user",
+                &crate::protocol::envelope(
+                    "user",
+                    &format!("[crew handoff question from:{asker} · card {closed}]\n붙여 넣은 로그"),
+                ),
+            )
+            .id;
+            crate::transcript::set_queued(&helper, &pasted, true);
 
             let cfg = Config {
                 agents: vec![headless_cfg(&asker), headless_cfg(&helper)],
@@ -20204,10 +20228,10 @@ fi"#,
 
             let rows: Vec<String> = crate::transcript::messages(&helper).into_iter().map(|m| m.id).collect();
             assert!(!rows.contains(&stale) && !rows.contains(&gone), "{rows:?}");
-            assert!(rows.contains(&kept), "{rows:?}");
+            assert!(rows.contains(&kept) && rows.contains(&pasted), "{rows:?}");
             let waiting: Vec<Option<String>> =
                 clear_inbox(&helper).into_iter().map(|d| d.msg_id).collect();
-            assert_eq!(waiting, vec![Some(kept.clone())]);
+            assert_eq!(waiting, vec![Some(pasted.clone()), Some(kept.clone())]);
             assert_eq!(load_waits(&helper).tells.len(), 1);
             for b in [&asker, &helper] {
                 crate::transcript::drop_agent(b);
