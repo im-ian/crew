@@ -23,6 +23,7 @@ const say = (id: string, from: string, text: string, more: object = {}) =>
 let chats: Record<string, unknown[]> = {};
 let sent: { to: string; text: string }[] = [];
 let status: Record<string, string> = {};
+let edited: string[] = [];
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 
@@ -30,6 +31,7 @@ beforeEach(() => {
   chats = { pm: [say("p1", "pm", "알림을 켜는 사람이 줄었어요.")], arch: [], dev: [] };
   sent = [];
   status = {};
+  edited = [];
   localStorage.clear();
   localStorage.setItem("crew.locale", "ko");
   localStorage.setItem("crew.last-chat", "pm");
@@ -73,6 +75,9 @@ beforeEach(() => {
           return { enabled: false, leadOnly: false };
         case "send_message":
           sent.push({ to: a.to ?? a.agent, text: a.text });
+          return null;
+        case "edit_queued":
+          edited.push(a.text);
           return null;
         default:
           return null;
@@ -173,6 +178,21 @@ describe("forwarding a message to another bot", () => {
     await start();
     expect(all('[data-msg-id="p1"] .forward-btn').length).toBeGreaterThan(0);
     expect(all('[data-msg-id="p3"] .forward-btn')).toHaveLength(0);
+  });
+
+  it("edits a waiting forward that has no words of its own, and saves it", async () => {
+    const carried = { id: "p9", chat: "arch", from: "arch", ts: 5, text: "처음 글" };
+    const wire = wrapReplies("", [], [carried]);
+    status = { pm: "working" };
+    chats.pm = [say("q1", "user", wire, { queued: true })];
+    await start();
+    await press(all('[data-msg-id="q1"] button').find((b) => b.textContent === "수정")!);
+    expect(chips()).toHaveLength(1);
+    expect(box().textContent).toBe("");
+    expect(($(".composer button[type=submit]") as HTMLButtonElement).disabled).toBe(false);
+    await send();
+    expect(edited).toEqual([wire]);
+    expect(chips()).toHaveLength(0);
   });
 
   it("forwards a forwarded message as where it first came from", () => {
