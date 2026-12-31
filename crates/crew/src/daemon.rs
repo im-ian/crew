@@ -3289,7 +3289,7 @@ fn ask_close(
         });
     }
     close_copy(&card, reason);
-    if let Some(handed) = card.handed_to.as_deref() {
+    if let Some(handed) = card.handed_to.as_deref().filter(|h| !withdraw_question(h, &card.id)) {
         let _ = tell_fyi(
             "user",
             handed,
@@ -3474,6 +3474,11 @@ fn answer_choice_by(
     let note = if updated.closed_by_user { note.trim() } else { "" };
     updated.close_row = (!note.is_empty()).then(|| crate::transcript::push_user(agent, "user", note).id);
     crate::transcript::set_choice(agent, message_id, updated.clone());
+    // The bot it was handed to, when it has read the question and someone
+    // else answered or closed it.
+    let handed = handed
+        .filter(|h| by != Some(h.as_str()))
+        .filter(|h| !withdraw_question(h, &updated.id));
     // The user's copy of another bot's question: closing it is closing that
     // bot's card, which cancels what it asked.
     if let (true, Some(of)) = (closed, updated.for_bot.as_ref()) {
@@ -3484,7 +3489,7 @@ fn answer_choice_by(
     }
     // The user answered a card they had handed on: the bot it went to is
     // let off.
-    if let Some(handed) = handed.filter(|h| by != Some(h.as_str())) {
+    if let Some(handed) = handed {
         let what = if closed { "closed" } else { "answered" };
         let _ = tell_fyi(
             "user",
@@ -3852,11 +3857,13 @@ fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyho
         next.handed_to = None;
         next.handed_note = None;
         crate::transcript::set_choice(agent, message_id, next);
-        let _ = tell_fyi(
-            "user",
-            &was,
-            &format!("The user took back {asker}'s question card {}, so do not answer it with `crew answer`.", card.id),
-        );
+        if !withdraw_question(&was, &card.id) {
+            let _ = tell_fyi(
+                "user",
+                &was,
+                &format!("The user took back {asker}'s question card {}, so do not answer it with `crew answer`.", card.id),
+            );
+        }
         return Ok(());
     }
     if to == agent {
@@ -3877,7 +3884,7 @@ fn hand_off_choice(agent: &str, message_id: &str, to: &str, note: &str) -> anyho
         crate::transcript::set_choice(agent, message_id, card);
         return Err(err);
     }
-    if let Some(was) = was.filter(|w| w != to) {
+    if let Some(was) = was.filter(|w| w != to && !withdraw_question(w, &next.id)) {
         let _ = tell_fyi(
             "user",
             &was,
@@ -4132,6 +4139,9 @@ fn send_on_asker(asker: &str, row: &str, card: crate::protocol::ChoiceCard) {
 fn release_routed(cards: &[crate::protocol::ChoiceCard], reason: &str) {
     for card in cards {
         close_copy(card, reason);
+        if let Some(handed) = &card.handed_to {
+            withdraw_question(handed, &card.id);
+        }
         if let Some(of) = &card.for_bot {
             give_back_to_asker(&card.id, of);
         }
@@ -4163,6 +4173,9 @@ fn close_copy(card: &crate::protocol::ChoiceCard, reason: &str) {
     if let Some((boss, _, shown)) = crate::transcript::choice_by_id(copy) {
         if shown.state == crate::protocol::ChoiceState::Pending {
             crate::transcript::close_choice_by_bot(&boss, copy, reason);
+            if let Some(handed) = &shown.handed_to {
+                withdraw_question(handed, copy);
+            }
         }
     }
 }
@@ -5050,6 +5063,31 @@ fn cancel_by_user(id: &str, msg_id: &str) -> anyhow::Result<()> {
     crate::transcript::remove_row(id, msg_id);
     forget_wait(id, msg_id);
     Ok(())
+}
+
+/// The card a tell hands over (`handoff_text`), when it is one.
+fn handed_card(text: &str) -> Option<&str> {
+    let head = text.lines().find(|l| l.starts_with("[crew handoff question from:"))?;
+    head.split_once(" · card ")?.1.strip_suffix(']')
+}
+
+/// Nothing waits on `bot`'s answer to `card` any more: the question leaves its
+/// inbox, row and all. False when `bot` has it already, so it has to be told.
+fn withdraw_question(bot: &str, card: &str) -> bool {
+    let rows: Vec<String> = inbox()
+        .lock()
+        .ok()
+        .and_then(|map| {
+            let q = map.get(bot)?;
+            let asks = q.iter().filter(|d| d.origin.from == "user" && handed_card(&d.text) == Some(card));
+            Some(asks.filter_map(|d| d.msg_id.clone()).collect())
+        })
+        .unwrap_or_default();
+    let mut gone = false;
+    for row in rows {
+        gone |= cancel_queued(bot, &row).is_ok();
+    }
+    gone
 }
 
 /// Rewrite `msg_id`, a line the user typed that still waits in `id`'s inbox,
@@ -7224,6 +7262,19 @@ fn restore_waiting(cfg: &Config) {
                 forget_wait(id, &message.id);
                 continue;
             };
+            // A question nothing waits on any more, which an older daemon
+            // left in line.
+            let dead = meta.from == "user"
+                && handed_card(&meta.text).is_some_and(|card| {
+                    !crate::transcript::choice_by_id(card).is_some_and(|(_, _, c)| {
+                        c.state == crate::protocol::ChoiceState::Pending && c.handed_to.as_deref() == Some(id.as_str())
+                    })
+                });
+            if dead {
+                crate::transcript::remove_row(id, &message.id);
+                forget_wait(id, &message.id);
+                continue;
+            }
             if saved.gone_with_a_stop(meta) {
                 crate::transcript::set_queued(id, &message.id, false);
                 forget_wait(id, &message.id);
@@ -20029,6 +20080,142 @@ fi"#,
         });
     }
 
+    /// A question the bot it went to has not read yet leaves its inbox, row
+    /// and all, once nothing waits on its answer. It is not told to skip it
+    /// either, and what else waits for it stays, in order.
+    #[test]
+    fn a_question_that_no_longer_waits_leaves_the_queue_unread() {
+        for case in ["closed", "answered", "taken-back", "handed-on", "stopped", "removed"] {
+            paths::testing::with_home(&format!("withdraw-{case}"), || {
+                let asker = test_id("withdraw-asker");
+                let helper = test_id("withdraw-helper");
+                let other = test_id("withdraw-other");
+                let go = paths::home_dir().join("go");
+                fake_bot(&asker, "");
+                fake_bot(&other, "");
+                fake_bot_running(&helper, &format!("while [ ! -f '{}' ]; do sleep 0.05; done", go.display()));
+                tell_agent("user", &helper, "하던 일").unwrap();
+                tell_agent("user", &helper, "앞의 말").unwrap();
+                let ask = AskQuestion {
+                    question: "어느 쪽으로 갈까요?".into(),
+                    options: vec!["왼쪽".into(), "오른쪽".into()],
+                    ..AskQuestion::default()
+                };
+                let (card_id, _rx) = start_ask(&asker, &[ask]).unwrap();
+                let row = crate::transcript::messages(&asker)
+                    .into_iter()
+                    .find(|m| m.choice.as_ref().is_some_and(|c| c.id == card_id))
+                    .unwrap()
+                    .id;
+                hand_off_choice(&asker, &row, &helper, "").unwrap();
+                tell_agent("user", &helper, "뒤의 말").unwrap();
+                let waiting = || -> Vec<String> {
+                    let map = inbox().lock().unwrap();
+                    map.get(&helper).into_iter().flatten().map(|d| d.text.clone()).collect()
+                };
+                assert_eq!(waiting().len(), 3, "{case}: {:?}", waiting());
+
+                match case {
+                    "closed" => drop(ask_close(&asker, None, false, "해결").unwrap()),
+                    "answered" => {
+                        answer_choice(&asker, &row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap()
+                    }
+                    "taken-back" => hand_off_choice(&asker, &row, "", "").unwrap(),
+                    "handed-on" => hand_off_choice(&asker, &row, &other, "").unwrap(),
+                    "stopped" => drop(halt_turn(&asker, true).unwrap()),
+                    _ => remove_agent(&asker).unwrap(),
+                }
+
+                let left = waiting();
+                assert_eq!(left.len(), 2, "{case}: {left:?}");
+                assert!(left[0].ends_with("앞의 말") && left[1].ends_with("뒤의 말"), "{case}: {left:?}");
+                let rows = crate::transcript::messages(&helper);
+                assert!(!rows.iter().any(|m| m.text.contains(&card_id)), "{case}: the line stayed");
+                assert_eq!(rows.iter().filter(|m| m.queued).count(), 2, "{case}");
+                assert!(!load_waits(&helper).tells.iter().any(|t| t.text.contains(&card_id)), "{case}");
+                assert!(
+                    !pending_handoffs().lock().unwrap().get(&helper).is_some_and(|q| q.iter().any(|h| h.text.contains(&card_id))),
+                    "{case}: told to skip a question it never read"
+                );
+
+                fs::write(&go, "").unwrap();
+                wait_idle(&helper);
+                for b in [&asker, &helper, &other] {
+                    if known_agent(b) {
+                        remove_agent(b).unwrap();
+                    }
+                }
+            });
+        }
+    }
+
+    /// A restart does not put back a question whose card no longer waits on
+    /// the bot, which also clears the ones an older daemon left behind.
+    #[test]
+    fn boot_drops_a_queued_question_nothing_waits_on() {
+        paths::testing::with_home("withdraw-boot", || {
+            let asker = test_id("asker");
+            let helper = test_id("helper");
+            let card = |question: &str| {
+                let ask = AskQuestion {
+                    question: question.into(),
+                    options: vec!["왼쪽".into(), "오른쪽".into()],
+                    ..AskQuestion::default()
+                };
+                let mut card = crate::choice::card_from_asks(&[ask]).unwrap();
+                card.handed_to = Some(helper.clone());
+                let msg = crate::transcript::attach_choice(&asker, None, card);
+                msg.choice.unwrap().id
+            };
+            let closed = card("닫힌 질문");
+            let open = card("남은 질문");
+            crate::transcript::close_choice_by_bot(&asker, &closed, "해결").unwrap();
+            let queue = |card_id: &str| {
+                let row = crate::transcript::push_tell_line(&helper, "질문을 보냈어요");
+                crate::transcript::set_queued(&helper, &row.id, true);
+                let text = crate::protocol::envelope(
+                    "user",
+                    &format!("[crew handoff question from:{asker} · card {card_id}]\n질문"),
+                );
+                update_waits(&helper, |saved| {
+                    saved.tells.push(SavedTell {
+                        msg_id: row.id.clone(),
+                        from: "user".into(),
+                        text,
+                        wake_spent: false,
+                        epoch: 1,
+                        reply_agent: None,
+                        routine: None,
+                        skip_judgment: false,
+                        watch_wake: false,
+                    });
+                });
+                row.id
+            };
+            let stale = queue(&closed);
+            let gone = queue("card-of-a-deleted-bot");
+            let kept = queue(&open);
+
+            let cfg = Config {
+                agents: vec![headless_cfg(&asker), headless_cfg(&helper)],
+            };
+            stop_chats(&cfg);
+            restore_transcripts(&cfg);
+
+            let rows: Vec<String> = crate::transcript::messages(&helper).into_iter().map(|m| m.id).collect();
+            assert!(!rows.contains(&stale) && !rows.contains(&gone), "{rows:?}");
+            assert!(rows.contains(&kept), "{rows:?}");
+            let waiting: Vec<Option<String>> =
+                clear_inbox(&helper).into_iter().map(|d| d.msg_id).collect();
+            assert_eq!(waiting, vec![Some(kept.clone())]);
+            assert_eq!(load_waits(&helper).tells.len(), 1);
+            for b in [&asker, &helper] {
+                crate::transcript::drop_agent(b);
+                drop_waits(b);
+            }
+        });
+    }
+
     /// The bot a card went to can send it back, and the user can take it
     /// back or answer it themselves; each time the card waits on the user.
     #[test]
@@ -20069,6 +20256,8 @@ fi"#,
             // Handed again, then taken back.
             hand_off_choice(&bot, &row, &helper, "").unwrap();
             assert_eq!(card().declined, None);
+            // Read first: one still in line is just taken out of it.
+            wait_idle(&helper);
             hand_off_choice(&bot, &row, "", "").unwrap();
             assert_eq!(card().handed_to, None);
             assert!(crate::transcript::has_pending_choice(&bot));
@@ -20077,6 +20266,7 @@ fi"#,
 
             // Handed again, and the user answers it themselves.
             hand_off_choice(&bot, &row, &helper, "").unwrap();
+            wait_idle(&helper);
             answer_choice(&bot, &row, vec![vec!["A".into()]], vec![], vec![], false, vec![], vec![]).unwrap();
             let done = card();
             assert_eq!(done.handed_to, None);
