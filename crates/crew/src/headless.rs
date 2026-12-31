@@ -3527,7 +3527,17 @@ fn ingest_line(cli: CliKind, line: &str, state: &mut ParseState) -> Option<Strin
     }
     // Armed after this event's own text: one claude message can hold the text
     // and the tool_use that follows it.
-    if state.got_text && !crate::tool_card::from_events(&v).is_empty() {
+    // A subagent's tool can land mid-sentence; only the bot's own ends one.
+    if state.got_text
+        && !from_subagent(&v)
+        && crate::tool_card::from_events(&v).iter().any(|card| {
+            !grok_other_session(&v, state)
+                && !card
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| state.child_tool_ids.contains(id))
+        })
+    {
         state.tool_after_text = true;
     }
     chunk
@@ -3570,7 +3580,7 @@ fn grok_text(v: &Value, state: &mut ParseState) -> Option<String> {
     // One grok process answers a finished turn and then the notices that
     // arrive after it. Those are new replies. Sealing the row here would drop
     // them, because the process has not exited.
-    if kind == "turn_completed" && state.got_text {
+    if kind == "turn_completed" && state.got_text && !grok_other_session(v, state) {
         state.reply_break = true;
         return None;
     }
