@@ -181,7 +181,7 @@ export function FileMenu({
     if (menu.picture) items = [...pictureItems(menu.picture, run), ...items];
   }
 
-  /** What a picture in the chat offers above its file's rows: a reply, and its message's thumbs. */
+  /** What a picture in the chat offers above its file's rows: a reply, its message's forward and thumbs. */
   function pictureItems(
     { row, path }: NonNullable<Menu["picture"]>,
     run: (act: () => void) => () => void,
@@ -196,6 +196,11 @@ export function FileMenu({
         top.push({ type: "action", label, onClick: run(mark.toggle) });
       }
       top.push({ type: "sep" });
+    }
+    const forward = row.querySelector<HTMLElement>(":scope > .msg-actions .forward-btn");
+    if (forward) {
+      const label = forward.getAttribute("aria-label") ?? "";
+      top.push({ type: "action", label, onClick: run(() => forward.click()) }, { type: "sep" });
     }
     const thumbs = row.querySelectorAll<HTMLElement>(":scope > .msg-actions .rate-btn");
     thumbs.forEach((thumb) =>
