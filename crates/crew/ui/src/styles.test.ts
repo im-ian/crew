@@ -527,4 +527,15 @@ describe("styles.css", () => {
     const slot = source.match(/\.composer-region-slot\s*\{[^}]*\}/)?.[0] ?? "";
     expect(slot).toMatch(/height:\s*28px/);
   });
+
+  // A half-pixel inset shadow is thicker on two sides at 1x, so a small ring
+  // looks like two circles off centre. A border snaps to device pixels.
+  it("draws small rings and boxes with a border, not a half-pixel inset shadow", () => {
+    const small = /\.(choice-box|cmp-mark|select-box|select-radio|acct-radio|acct-check|draw-swatch|swipe-reply)\b/;
+    const rules = [...source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(([, selector]) => small.test(selector!));
+    expect(rules.length).toBeGreaterThan(10);
+    const half = rules.filter(([, , body]) => /inset[^;]*\d\.5px/.test(body!));
+    expect(half.map(([, selector]) => selector!.trim())).toEqual([]);
+  });
 });
