@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { handleBackdropPointerDown } from "../dialogLayer";
 import { useLocale } from "../LocaleContext";
 import { asleepOf } from "../rest";
@@ -7,6 +7,7 @@ import { imeKey, stepIndex, switchSections, type SwitchSection } from "../quickS
 import type { AgentInfo, Group } from "../types";
 import { alsoWaiting, askingAmong, restingOn, statusView, waitingUserPhrase } from "../statusView";
 import { Avatar } from "./Avatar";
+import { BottomSheet } from "./BottomSheet";
 
 type Props = {
   agents: readonly AgentInfo[];
@@ -19,6 +20,12 @@ type Props = {
   current: string | null;
   onPick: (id: string) => void;
   onClose: () => void;
+  /**
+   * Picking who gets a forwarded message: `head` shows it over the search, the
+   * open chat is not offered, a bot is listed once, and no statuses are drawn.
+   * A phone draws it as a bottom sheet.
+   */
+  forward?: { head: ReactNode; phone: boolean };
 };
 
 /**
@@ -26,16 +33,28 @@ type Props = {
  * sections (recent, then each folder and router). ↑↓ walk the list across
  * sections, Enter opens the bot's chat, Escape or a click outside closes it.
  */
-export function QuickSwitcher({ agents, groups, order, recent, current, onPick, onClose }: Props) {
+export function QuickSwitcher({ agents, groups, order, recent, current, onPick, onClose, forward }: Props) {
   const { t } = useLocale();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const sections = useMemo(
-    () => switchSections({ agents, groups, order, recent, current, query }),
-    [agents, groups, order, recent, current, query],
-  );
+  const picking = !!forward;
+  const sections = useMemo(() => {
+    const all = switchSections({
+      agents: picking ? agents.filter((a) => a.id !== current) : agents,
+      groups,
+      order,
+      recent,
+      current,
+      query,
+    });
+    if (!picking) return all;
+    const top = new Set(all.find((s) => s.kind === "recent")?.rows.map((r) => r.agent.id));
+    return all
+      .map((s) => (s.kind === "recent" ? s : { ...s, rows: s.rows.filter((r) => !top.has(r.agent.id)) }))
+      .filter((s) => s.rows.length);
+  }, [picking, agents, groups, order, recent, current, query]);
   const rows = useMemo(() => sections.flatMap((section) => section.rows), [sections]);
   // Where each section's rows start in the one list ↑↓ walk.
   const starts = useMemo(() => {
@@ -73,7 +92,8 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
   }, [active]);
 
   function heading(section: SwitchSection): string {
-    const count = ` (${section.rows.length})`;
+    // A count would leave out the ones listed under Recent.
+    const count = picking ? "" : ` (${section.rows.length})`;
     switch (section.kind) {
       case "recent":
         return t("switch.recent");
@@ -91,12 +111,9 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
     if (row) onPick(row.agent.id);
   }
 
-  return (
-    <div
-      className="modal open quick-switch"
-      onPointerDown={(e) => handleBackdropPointerDown(e, onClose)}
-    >
-      <div className="dialog quick-switch-box" role="dialog" aria-label={t("switch.label")}>
+  const body = (
+    <>
+        {forward ? <div className="forward-head">{forward.head}</div> : null}
         <div className="quick-switch-search">
           <Search size={16} />
           <input
@@ -104,7 +121,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
             className="quick-switch-input"
             type="text"
             value={query}
-            placeholder={t("switch.placeholder")}
+            placeholder={t(forward ? "forward.find" : "switch.placeholder")}
             spellCheck={false}
             autoComplete="off"
             role="combobox"
@@ -189,7 +206,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                         {row.group && (section.kind === "recent" || section.kind === "results") ? (
                           <span className="quick-switch-group">{row.group}</span>
                         ) : null}
-                        <span className="quick-switch-tail">
+                        {forward ? null : <span className="quick-switch-tail">
                           {status ? (
                             <span className={"head-status is-" + status.tone}>
                               <span className="head-status-text">{status.text}</span>
@@ -201,7 +218,7 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
                             </span>
                           ) : null}
                           {here ? <span className="quick-switch-here">{t("switch.current")}</span> : null}
-                        </span>
+                        </span>}
                       </div>
                     );
                   })}
@@ -218,12 +235,33 @@ export function QuickSwitcher({ agents, groups, order, recent, current, onPick, 
             <kbd>↓</kbd> {t("switch.move")}
           </span>
           <span>
-            <kbd>↩</kbd> {t("switch.open")}
+            <kbd>↩</kbd> {t(forward ? "forward.pick" : "switch.open")}
           </span>
           <span>
             <kbd>Esc</kbd> {t("switch.close")}
           </span>
         </div>
+    </>
+  );
+
+  if (forward?.phone) {
+    return (
+      <BottomSheet open title={t("forward.title")} onClose={onClose} className="forward-sheet">
+        {body}
+      </BottomSheet>
+    );
+  }
+  return (
+    <div
+      className="modal open quick-switch"
+      onPointerDown={(e) => handleBackdropPointerDown(e, onClose)}
+    >
+      <div
+        className="dialog quick-switch-box"
+        role="dialog"
+        aria-label={t(forward ? "forward.title" : "switch.label")}
+      >
+        {body}
       </div>
     </div>
   );

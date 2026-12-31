@@ -145,6 +145,9 @@ import { RegionBadgeContext, RegionNotes } from "./RegionNotes";
 import { ReplyQuotes } from "./ReplyQuotes";
 import { BookmarkButton, BookmarkMark, BookmarkProvider, CardRow, ShotMarks, useBookmark, useCardBookmark } from "./Bookmarks";
 import { CopyButton } from "./CopyButton";
+import { ForwardButton, ForwardContext } from "./Forward";
+import { ForwardCard, ForwardedTo } from "./ForwardCard";
+import { forwardsOf, type Forward as Forwarded } from "../forward";
 import { MdBody } from "./MdBody";
 import { ChoiceCompare } from "./ChoiceCompare";
 import { AnswerImages, ChoiceImages, ChoiceThumb, FileChip, questionShots } from "./ChoiceMedia";
@@ -301,7 +304,13 @@ type Props = {
   /** Presses on waiting lines that the daemon has not answered. */
   queueActs?: Record<string, QueueAct>;
   /** Change it in the composer; it keeps its place in line. */
-  onEditQueued?: (messageId: string, text: string, replies: ReplyTarget[], skills?: SkillUse[]) => void;
+  onEditQueued?: (
+    messageId: string,
+    text: string,
+    replies: ReplyTarget[],
+    skills?: SkillUse[],
+    forwards?: Forwarded[],
+  ) => void;
   /** Send this waiting line without typing another one in front of it. */
   onSendQueued?: (messageId: string) => void;
   /** Waiting line the empty composer is pointing at. */
@@ -352,6 +361,8 @@ type Props = {
   outsideAskId?: string | null;
   /** The chat is split in two. Turning it on or off rebuilds the box around the thread. */
   split?: boolean;
+  /** Forwards a message of this chat: the app asks which bot gets it. */
+  onForward?: (forwards: Forwarded[]) => void;
   /** Bookmarks a message of this chat or a part of it, or takes the bookmark off. */
   onBookmark?: (id: string, on: boolean, part?: BookmarkPart) => void;
 };
@@ -397,6 +408,7 @@ function ChatThreadView({
   outsideAskId = null,
   split = false,
   onBookmark,
+  onForward,
 }: Props) {
   const { locale } = useLocale();
   const ref = useRef<HTMLDivElement>(null);
@@ -493,6 +505,28 @@ function ChatThreadView({
   const empty = !direct && placeholders.length === 0;
   const typingId = placeholders[0] ? "working-" + placeholders[0].id : null;
   const typingFrom = new Set(placeholders.map((agent) => agent.id));
+  // Read at the press, so a new line does not redraw every balloon's buttons.
+  const latestForward = useRef({ messages, onForward });
+  latestForward.current = { messages, onForward };
+  const forwardChat = onForward && selectedKind === "agent" ? selected : null;
+  // The last reply of a turn still running can grow, even when the wait dots
+  // have a row of their own under it.
+  const unfinished = streaming && lastVisible?.role === "assistant" ? lastVisible.id : null;
+  const forwarding = useMemo(
+    () =>
+      forwardChat
+        ? {
+            unfinished,
+            forward: (id: string) => {
+              const { messages, onForward } = latestForward.current;
+              const message = messages.find((m) => m.id === id);
+              const list = message ? forwardsOf(message, forwardChat) : [];
+              if (list.length) onForward?.(list);
+            },
+          }
+        : null,
+    [forwardChat, unfinished],
+  );
   // Work another bot asked for shows the bot on its wait balloon under that
   // run, which draws its own face; that is the one place for it then, so
   // the latest answer above does not show the bot a second time.
@@ -1068,7 +1102,7 @@ function ChatThreadView({
             }
             onEdit={
               revise.edit && onEditQueued && !m.answer
-                ? (text, replies) => onEditQueued(m.id, text, replies, m.skills)
+                ? (text, replies) => onEditQueued(m.id, text, replies, m.skills, splitReplies(m.text || "").forwards)
                 : undefined
             }
             onSend={
@@ -1231,6 +1265,7 @@ function ChatThreadView({
   return (
     <PictureAlbumProvider album={album}>
     <AnswerEnterContext.Provider value={enterSends}>
+    <ForwardContext.Provider value={forwarding}>
     <BookmarkProvider agent={currentAgent} onSet={onBookmark}>
     <div className="thread-wrap">
       <div
@@ -1310,6 +1345,7 @@ function ChatThreadView({
       />
     </div>
     </BookmarkProvider>
+    </ForwardContext.Provider>
     </AnswerEnterContext.Provider>
     </PictureAlbumProvider>
   );
@@ -2356,6 +2392,7 @@ function IncomingView({
           ),
         )}
         {queued ? <QueueWait /> : null}
+        <ForwardedTo id={m.id} />
         {(m.choice && !routed) || m.secret || m.approval ? (
           <CardRow id={m.id} time={<MsgTime ts={m.ts} />}>
           {m.choice && !routed ? (
@@ -5072,7 +5109,7 @@ function Bubble({
   // Drawn at once, before the daemon has it. Its row has no id to reply to yet.
   const sending = appearance === "sending";
   // Picked skills are drawn as chips; copied and quoted, each is its `/name`.
-  const { replies, body } = splitReplies(markSkills(text, m.skills));
+  const { replies, forwards, body } = splitReplies(markSkills(text, m.skills));
   const parts = splitBubbles(body);
   const media = parts.filter((part) => isMediaBlock(part));
   const prose = parts.filter((part) => !isMediaBlock(part)).join("\n\n");
@@ -5084,7 +5121,9 @@ function Bubble({
   const badges = new Map(sent.badges.map((badge) => [badge.key, badge.count]));
   const noteCopy = regionCopy(sent.groups, t("thread.regionMarked"));
   // Inside the balloon when the reply is words only; a picture comes first.
-  const quoteInside = !!shown.length && !media.length && !!prose.trim();
+  const quoteInside = !!shown.length && !media.length && !!(prose.trim() || forwards.length);
+  // A forward with nothing written under it is copied and replied to as its own words.
+  const words = plainSkills(prose).trim() || forwards.map((f) => f.text).join("\n\n");
   const cls =
     "bubble md" + (caret ? " streaming" : "") + (queued ? " queued" : "");
   return (
@@ -5129,7 +5168,7 @@ function Bubble({
             </MediaRow>
           </RegionBadgeContext.Provider>
         ) : null}
-        {prose.trim() || sent.groups.length ? (
+        {prose.trim() || sent.groups.length || forwards.length ? (
           <div className="bubble-row">
             <MdBody
               className={cls}
@@ -5141,11 +5180,14 @@ function Bubble({
               skills={m.skills}
               marksAgent={currentAgent?.id}
               lead={
-                quoteInside || sent.groups.length ? (
+                quoteInside || sent.groups.length || forwards.length ? (
                   <>
                     {quoteInside ? (
                       <ReplyQuotes replies={shown} agents={agents} whoOf={quoteWho} onJump={onJump} marksAgent={currentAgent?.id} />
                     ) : null}
+                    {forwards.map((forward, i) => (
+                      <ForwardCard key={i} forward={forward} baseDir={workDir(currentAgent)} remote={!!currentAgent?.remote} />
+                    ))}
                     {sent.groups.length ? (
                       <RegionNotes groups={sent.groups} beforeComment={!!prose.trim()} agent={currentAgent?.id} messageId={m.id} />
                     ) : null}
@@ -5156,16 +5198,17 @@ function Bubble({
             <BookmarkMark id={m.id} />
             <MsgActions
               id={m.id}
-              copy={[noteCopy, plainSkills(prose).trim()].filter(Boolean).join("\n\n")}
+              copy={[noteCopy, words].filter(Boolean).join("\n\n")}
               ts={m.ts}
               onReply={
                 onReply && !sending
-                  ? () => onReply(makeReply({ ...m, text: plainSkills(prose).trim() || noteCopy }, agents, t))
+                  ? () => onReply(makeReply({ ...m, text: words || noteCopy }, agents, t))
                   : undefined
               }
             />
           </div>
         ) : null}
+        <ForwardedTo id={m.id} />
         {queued ? (
           <QueueWait
             act={queueAct}
@@ -5396,6 +5439,7 @@ export function MsgActions({
       {onReply ? <ReplyButton onClick={onReply} /> : null}
       {onReply && id ? <BookmarkButton id={id} pictures={pictures} /> : null}
       {rate}
+      {onReply && id ? <ForwardButton id={id} /> : null}
     </div>
   );
 }

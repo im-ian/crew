@@ -1,6 +1,6 @@
 import type { TFn } from "./i18n";
 import { displayWho, sentTarget } from "./peek";
-import { PICTURE_FROM, splitReplies, type ReplyTarget } from "./reply";
+import { PICTURE_FROM, splitReplies, type Forward, type ReplyTarget } from "./reply";
 import type { AgentInfo } from "./types";
 
 /**
@@ -70,10 +70,11 @@ export function waitingEdit(
   text: string,
   agents: AgentInfo[],
   t: TFn,
-): { body: string; replies: ReplyTarget[] } {
-  const { replies, body } = splitReplies(text);
+): { body: string; replies: ReplyTarget[]; forwards: Forward[] } {
+  const { replies, forwards, body } = splitReplies(text);
   return {
     body,
+    forwards,
     replies: replies.map((reply) => {
       // A reply to a picture is edited as it is: the quote stays on it.
       if (reply.from === PICTURE_FROM) {

@@ -3860,7 +3860,8 @@ button.sys-note:focus-visible {
 }
 /* A balloon's bookmark button is for a tapped balloon on a touch screen; a
    mouse has the right click menu. */
-.msg-actions .bookmark-btn {
+.msg-actions .bookmark-btn,
+.msg-actions .forward-btn {
   display: none;
 }
 /* A bookmarked message: a small filled bookmark over its balloon's top edge,
@@ -8303,6 +8304,126 @@ html[data-theme="light"] .file-src span {
   margin: 0 var(--space-4);
   background: color-mix(in srgb, currentColor 18%, transparent);
 }
+/* A forwarded message: whose it is and how it starts. */
+.forward-label {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  padding: 0 var(--space-6) 0 var(--space-8);
+  font-size: var(--text-sm);
+}
+.forward-label > svg { flex: none; color: var(--muted); }
+.forward-label .avatar {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  font-size: var(--text-xs);
+}
+.forward-label b {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+.forward-snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.forward-draft .forward-snippet { max-width: 170px; }
+.forward-draft:only-child .forward-snippet { max-width: 380px; }
+/* The same, over the search of the window that asks who gets it. */
+.forward-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-height: 34px;
+  margin: var(--space-10) var(--space-10) 0;
+  border-radius: var(--radius-md);
+  background: var(--active);
+}
+/* On a phone the list is a sheet of its own, so the sheet's edges are its margins. */
+.forward-sheet .forward-head { margin: 0; }
+.forward-sheet .quick-switch-search { padding: 0 var(--space-4); }
+.forward-sheet .quick-switch-list { flex: 1; padding-inline: 0; }
+.forward-sheet .quick-switch-foot { display: none; }
+.forward-sheet .quick-switch-row { min-height: 44px; }
+/* A forwarded message inside mine. */
+.forward-card {
+  margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-6)) 0;
+  padding: var(--space-8) var(--space-10);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.forward-card + .forward-card { margin-top: var(--space-6); }
+.forward-card:not(:last-child) { margin-bottom: var(--space-8); }
+.forward-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+}
+button.forward-card-head { cursor: pointer; }
+.forward-card-head > svg { flex: none; opacity: 0.7; }
+.forward-card-head > svg:last-child:not(:first-child) { margin-left: auto; }
+.forward-card-head .avatar { flex: none; width: 16px; height: 16px; font-size: var(--text-xs); }
+.forward-card-head b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: calc(600 + var(--weight-shift, 0));
+}
+.forward-card-head span:not(.avatar) { flex: none; opacity: 0.65; }
+.forward-card-words { margin-top: var(--space-4); font-size: 0.94em; }
+.forward-card-words .md > :is(p, ul, ol, pre, blockquote) { margin: 0 0 var(--space-4); }
+.forward-card-words.is-fold { max-height: calc(3em * var(--chat-leading, 1.5) + var(--space-4)); overflow: hidden; }
+.forward-card-words.is-cut { mask-image: linear-gradient(#000 68%, transparent); }
+.forward-card-more {
+  margin-top: var(--space-4);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link-me);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.forward-card-attached { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); margin-top: var(--space-6); }
+.forward-card-attached p { display: contents; }
+.forward-card-attached .md-gallery { display: flex; flex-wrap: wrap; gap: var(--space-6); width: auto; margin: 0; }
+.forward-card-attached .md-shot { flex: none; width: 76px; height: 52px; min-height: 0; margin: 0; aspect-ratio: auto; }
+.forward-card-attached img { width: 76px; height: 52px; margin: 0; border-radius: var(--radius-md); object-fit: cover; }
+.forward-card-unsent { margin-top: var(--space-4); font-size: var(--text-sm); opacity: 0.65; }
+/* Under an original: where it went. */
+.forwarded-to {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: fit-content;
+  padding: var(--space-4) 0 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.row.me .forwarded-to { margin-left: auto; }
 /* A quote being written: the pill a sent reply opens with, and a way off. */
 .reply-draft {
   display: flex;
@@ -13152,7 +13273,8 @@ html.is-web.is-standalone[data-theme="light"]::after {
   .bubble-row.show-actions > .msg-actions::before {
     content: none;
   }
-  .show-actions > .msg-actions .bookmark-btn {
+  .show-actions > .msg-actions .bookmark-btn,
+  .show-actions > .msg-actions .forward-btn {
     display: inline-flex;
   }
   .card-row.show-actions > .msg-actions {
