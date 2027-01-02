@@ -17,6 +17,12 @@ fn go_down(bots: &[&String]) {
         inbox().lock().unwrap().remove(*id);
         headless::halt(&headless_of(id).unwrap());
     }
+    // A daemon that is gone has no threads left. Here they outlive it, and one
+    // still starting its CLI closes the next daemon's turn of the same number.
+    for id in bots {
+        let session = headless_of(id).unwrap();
+        eventually(SOON, &format!("{id} is still on its turn"), || !headless::turn_busy(&session));
+    }
 }
 
 /// The next daemon reads the files and starts what waited.
