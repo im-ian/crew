@@ -323,6 +323,83 @@ describe("SelectToolbar", () => {
     }
   });
 
+  async function press(el: EventTarget, type: string, pointerType = "touch") {
+    await act(async () => {
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType }));
+      await Promise.resolve();
+    });
+  }
+  const frame = () => act(async () => void (await new Promise((r) => requestAnimationFrame(r))));
+  const shown = () => document.querySelector(".select-toolbar:not([hidden])");
+
+  it("offers the words on a phone before the finger lifts, and follows the range", async () => {
+    const { first, second } = chat();
+    await render(true);
+    await press(first, "pointerdown");
+    await selectAll(first);
+    await frame();
+    const bar = shown();
+    expect(bar?.textContent).toContain("답장");
+    await press(first, "pointerdown");
+    // A handle moves one end. The selection is never empty on the way.
+    await act(async () => {
+      document.getSelection()?.setBaseAndExtent(first.firstChild as Text, 0, second.firstChild as Text, 2);
+    });
+    await frame();
+    expect(shown()).toBe(bar);
+    expect(bar?.querySelector(".select-note")).not.toBeNull();
+  });
+
+  it("does not show for a touch or a scroll with nothing selected", async () => {
+    const { first } = chat();
+    await render(true);
+    await press(first, "pointerdown");
+    await act(async () => {
+      document.querySelector(".thread")!.dispatchEvent(new Event("scroll"));
+    });
+    await press(first, "pointercancel");
+    await frame();
+    expect(shown()).toBeNull();
+  });
+
+  it("stays up on a phone while the thread moves, and hides once the words leave", async () => {
+    const { first } = chat();
+    await render(true);
+    await selectAll(first);
+    await frame();
+    const rects = [{ left: 20, top: 40, right: 80, bottom: 60, width: 60, height: 20 }];
+    const read = vi.spyOn(Range.prototype, "getClientRects").mockReturnValue(rects as unknown as DOMRectList);
+    const thread = document.querySelector(".thread") as HTMLElement;
+    vi.spyOn(thread, "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 } as DOMRect);
+    const scroll = () => act(async () => void thread.dispatchEvent(new Event("scroll")));
+    await scroll();
+    expect(shown()).not.toBeNull();
+    read.mockReturnValue([] as unknown as DOMRectList);
+    await scroll();
+    expect(shown()).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it("does not stay waiting after a touch is cancelled", async () => {
+    const { first } = chat();
+    await render();
+    await press(first, "pointerdown");
+    await selectAll(first);
+    expect(shown()).toBeNull();
+    await press(first, "pointercancel");
+    expect(shown()?.textContent).toContain("답장");
+  });
+
+  it("does not flash the bar when a cancelled touch turns into a scroll", async () => {
+    const { first } = chat();
+    await render();
+    await selectAll(first);
+    await drag(first);
+    await press(first, "pointerdown");
+    await press(first, "pointercancel");
+    expect(shown()).toBeNull();
+  });
+
   it("does not redraw the thread while the selection is still moving", async () => {
     let paints = 0;
     function Host({ composerRef }: { composerRef: { current: ComposerHandle | null } }) {

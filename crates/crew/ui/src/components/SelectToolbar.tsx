@@ -26,6 +26,8 @@ type Props = {
 export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
   const t = useT();
   const phone = useMobile();
+  const phoneRef = useRef(phone);
+  phoneRef.current = phone;
   const typeToQuoteRef = useRef(typeToQuote);
   typeToQuoteRef.current = typeToQuote;
   const [offer, setOffer] = useState<SelectRead | null>(null);
@@ -39,9 +41,12 @@ export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
   const barRef = useRef<HTMLDivElement>(null);
   const dragInThread = useRef(false);
   const scrollTimer = useRef(0);
+  const readFrame = useRef(0);
   const [tick, setTick] = useState(0);
 
   function hide() {
+    cancelAnimationFrame(readFrame.current);
+    readFrame.current = 0;
     rangeRef.current = null;
     hiddenRef.current = false;
     setOffer(null);
@@ -73,11 +78,15 @@ export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
         e.target instanceof Element &&
         !!e.target.closest(".thread") &&
         !e.target.closest(".composer");
-      dragInThread.current = inThread;
+      // A phone's bar sits above the composer, over no words: a finger there
+      // need not wait to lift, and the bar stays while the range changes.
+      const follow = phoneRef.current && e.pointerType === "touch";
+      dragInThread.current = inThread && !follow;
       if (!inThread) {
         if (offerRef.current) hide();
         return;
       }
+      if (follow) return;
       if (offerRef.current && !hiddenRef.current) {
         hiddenRef.current = true;
         setHidden(true);
@@ -89,6 +98,19 @@ export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
       if (!drag) return;
       queueMicrotask(showFromSelection);
     }
+    function onPointerCancel() {
+      const drag = dragInThread.current;
+      dragInThread.current = false;
+      if (!drag) return;
+      // A scroll that took the finger sends its first event after this, and
+      // that one restarts the wait, so the bar does not flash in between.
+      if (offerRef.current) {
+        window.clearTimeout(scrollTimer.current);
+        scrollTimer.current = window.setTimeout(showFromSelection, SCROLL_HOLD);
+      } else {
+        showFromSelection();
+      }
+    }
     function onSelect() {
       // Still dragging: the bar waits for the pointer to come up.
       if (dragInThread.current) return;
@@ -98,7 +120,17 @@ export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
         return;
       }
       // A double-click selects the word after pointerup. Read it then.
-      showFromSelection();
+      if (!phoneRef.current) {
+        showFromSelection();
+        return;
+      }
+      // A selection handle reports many times a frame, and reading walks the
+      // messages: once per frame is enough.
+      if (readFrame.current) return;
+      readFrame.current = requestAnimationFrame(() => {
+        readFrame.current = 0;
+        showFromSelection();
+      });
     }
     function takeTypeToQuote(e: KeyboardEvent): boolean {
       // The phone site has neither the switch nor this. A letter is not inserted
@@ -146,6 +178,15 @@ export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
       if (!offerRef.current) return;
       const target = e.target;
       if (!(target instanceof Element) || !target.closest(".thread")) return;
+      if (phoneRef.current) {
+        // The phone bar does not move with the words. Only words that left go.
+        const range = rangeRef.current;
+        const thread = target.closest(".thread");
+        const gone = !range || !thread || !rangeVisible(range, thread.getBoundingClientRect());
+        hiddenRef.current = gone;
+        setHidden(gone);
+        return;
+      }
       if (!hiddenRef.current) {
         hiddenRef.current = true;
         setHidden(true);
@@ -165,6 +206,7 @@ export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
     }
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", onPointerCancel, true);
     document.addEventListener("selectionchange", onSelect);
     document.addEventListener("scroll", onScroll, true);
     const onResize = () => setTick((n) => n + 1);
@@ -173,11 +215,13 @@ export function SelectToolbar({ composerRef, typeToQuote = false }: Props) {
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("pointerup", onPointerUp, true);
+      document.removeEventListener("pointercancel", onPointerCancel, true);
       document.removeEventListener("selectionchange", onSelect);
       document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("resize", onResize);
       window.clearTimeout(scrollTimer.current);
+      cancelAnimationFrame(readFrame.current);
     };
   }, []);
 
