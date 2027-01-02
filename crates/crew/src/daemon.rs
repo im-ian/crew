@@ -22406,7 +22406,12 @@ exec sleep 5"#;
                     .concat()
             };
             let news = |call: &str| {
-                ["Your memory changed", "lessons changed", "Shared memory. This is current"].map(|note| call.contains(note))
+                let shared = ["Shared memory. This is current", "Shared memory changed. Only"];
+                [
+                    call.contains("Your memory changed"),
+                    call.contains("lessons changed"),
+                    shared.iter().any(|note| call.contains(note)),
+                ]
             };
 
             // Not known yet: told as it is.
@@ -22437,18 +22442,25 @@ exec sleep 5"#;
             // A note that says something else is news, masked.
             crate::secrets::keep_for_test("KEY", VALUE);
             crate::memory::append(&bot, "새 줄").unwrap();
-            crate::memory::append_shared("새 공유 줄").unwrap();
+            crate::memory::append_shared(&format!("새 공유 줄 {VALUE}")).unwrap();
             crate::feedback::lesson_put(&bot, None, "새 레슨", true).unwrap();
             crate::feedback::rate(&bot, "m1", Some(false), &format!("이유 {VALUE}"), "").unwrap();
             let call = turn("여섯");
             assert_eq!(news(&call), [true; 3], "{call}");
-            for note in ["새 줄", "새 공유 줄", "새 레슨", "공유 \"•••\"", "그룹 \"•••\"", "이름 •••"] {
+            for note in ["새 줄", "새 공유 줄 •••", "새 레슨"] {
                 assert!(call.contains(note), "{note}: {call}");
             }
             // The mark itself is not the bot's to read.
             assert!(!call.contains("이유"), "{call}");
             assert!(!call.contains(VALUE), "{call}");
             assert!(!copies().contains(VALUE), "{}", copies());
+            // A new session gets the whole note, masked too.
+            crate::headless::forget_session(&headless_of(&bot).unwrap()).unwrap();
+            let call = turn("일곱");
+            for note in ["공유 \"•••\"", "그룹 \"•••\"", "이름 •••"] {
+                assert!(call.contains(note), "{note}: {call}");
+            }
+            assert!(!call.contains(VALUE), "{call}");
             for id in [&bot, &mate] {
                 remove_agent(id).unwrap();
             }
@@ -22495,6 +22507,166 @@ exec sleep 5"#;
         });
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn one_changed_line_of_the_shared_note_is_sent_alone() {
+        paths::testing::with_home("shared-one-line", || {
+            paths::write_notifications_enabled(false);
+            let home = paths::home_dir();
+            let calls = home.join("calls");
+            let answer = r#"printf '%s\n' '{"type":"text","data":"네"}' '{"type":"end","stopReason":"end_turn"}'"#;
+            let script = format!("printf '%s\n' \"$@\" > '{}'\n{answer}\n", calls.display());
+            let bin = write_fake_cli(&home, "grok", &script);
+            let cwd = Some(home.display().to_string());
+            let bot = test_id("reader");
+            let mate = test_id("mate");
+            for (id, name) in [(&bot, "읽는 봇"), (&mate, "옛이름")] {
+                insert_spawned_agent(AgentConfig::new(id.clone(), name.into(), grok_per_turn(&bin), cwd.clone())).unwrap();
+            }
+            let group = serde_json::json!([{ "id": "g1", "name": "app", "items": [format!("agent:{bot}"), format!("agent:{mate}")] }]);
+            crate::groups::save(&serde_json::from_value::<Vec<crate::groups::SidebarGroup>>(group).unwrap()).unwrap();
+            let notes = |what: &str| (0..30).map(|n| format!("{what} 규칙 {n:02} {}\n", "가".repeat(60))).collect::<String>();
+            crate::memory::write_shared(&notes("공유")).unwrap();
+            crate::memory::write_group("g1", &notes("그룹")).unwrap();
+            let turn = || {
+                let _ = fs::remove_file(&calls);
+                send_agent(&bot, "안녕").unwrap();
+                wait_idle(&bot);
+                fs::read_to_string(&calls).unwrap()
+            };
+            turn();
+            let quiet = turn().chars().count();
+            let mut added = Vec::new();
+            let mut grown = |call: String| {
+                added.push(call.chars().count() - quiet);
+                call
+            };
+            crate::memory::append_group("g1", "그룹 새 규칙").unwrap();
+            assert!(grown(turn()).contains("그룹 새 규칙"));
+            crate::memory::append_shared("공유 새 규칙").unwrap();
+            assert!(grown(turn()).contains("공유 새 규칙"));
+            set_agent(&mate, None, None, None, false, false, None, None, None, false, false, false, None, false, None, None, Some("새이름".into()), None, false).unwrap();
+            let call = grown(turn());
+            assert!(call.contains("새이름") && call.contains("옛이름"), "{call}");
+            println!("added to each prompt: group line, shared line, rename = {added:?}");
+            assert!(added.iter().all(|&chars| chars < 1_000), "{added:?}");
+            remove_agent(&bot).unwrap();
+            remove_agent(&mate).unwrap();
+        });
+    }
+
+    /// Also told by its changed lines, a session comes to know all of the shared
+    /// memory: after a compact, after a turn that did not answer, and in another
+    /// group.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_told_by_lines_misses_none_of_the_shared_note() {
+        paths::testing::with_home("shared-by-lines", || {
+            paths::write_notifications_enabled(false);
+            let home = paths::home_dir();
+            let calls = home.join("calls");
+            let answer = r#"'{"type":"text","data":"네"}' '{"type":"end","stopReason":"end_turn"}'"#;
+            // The turn to stop outlasts the wait, so its end cannot pass for the compact.
+            let script = format!(
+                r#"printf '%s\n' "$@" > '{calls}'
+case "$*" in
+*압축하고멈춤*) printf '%s\n' '{{"type":"auto_compact_completed"}}' '{{"type":"text","data":"멈추기 전"}}'; exec sleep 90 ;;
+*압축해*) printf '%s\n' '{{"type":"auto_compact_completed"}}' {answer} ;;
+*실패해*) printf '%s\n' '{{"type":"error","message":"boom"}}'; exit 1 ;;
+*) printf '%s\n' {answer} ;;
+esac
+"#,
+                calls = calls.display(),
+            );
+            let bin = write_fake_cli(&home, "grok", &script);
+            let cwd = Some(home.display().to_string());
+            let bot = test_id("reader");
+            let mate = test_id("mate");
+            let gone = test_id("gone");
+            for (id, name) in [(&bot, "읽는 봇"), (&mate, "남는이"), (&gone, "떠날이")] {
+                insert_spawned_agent(AgentConfig::new(id.clone(), name.into(), grok_per_turn(&bin), cwd.clone())).unwrap();
+            }
+            crate::groups::save(&[group_of_bots("g1", "app", &[&bot, &mate, &gone])]).unwrap();
+            let notes = |what: &str| (0..30).map(|n| format!("{what} 규칙 {n:02} {}\n", "가".repeat(60))).collect::<String>();
+            crate::memory::write_shared(&notes("공유")).unwrap();
+            crate::memory::write_group("g1", &notes("앱")).unwrap();
+            crate::memory::write_group("g2", &notes("웹")).unwrap();
+            // A turn's own message and the shared memory note its prompt carried.
+            let turn = |text: &str| {
+                let _ = fs::remove_file(&calls);
+                send_agent(&bot, text).unwrap();
+                wait_idle(&bot);
+                let call = fs::read_to_string(&calls).unwrap();
+                assert!(call.contains(text), "{call}");
+                call
+            };
+            let whole = |call: &str| call.contains("Shared memory. This is current") && call.contains("공유 규칙 00");
+            let by_lines = |call: &str| call.contains("Shared memory changed. Only") && !call.contains("공유 규칙 00");
+            let silent = |call: &str| !whole(call) && !by_lines(call) && !call.contains("규칙 00");
+
+            assert!(whole(&turn("하나")));
+            assert!(silent(&turn("둘")));
+
+            remove_agent(&gone).unwrap();
+            let call = turn("셋");
+            let removed = call.split_once("<removed>").unwrap_or_default().1;
+            assert!(by_lines(&call) && removed.contains("떠날이") && !removed.contains("남는이"), "{call}");
+
+            // A compact folds the copy.
+            turn("압축해");
+            let call = turn("넷");
+            assert!(whole(&call), "{call}");
+            assert!(silent(&turn("다섯")));
+
+            // Also when the turn that compacted was stopped.
+            let _ = fs::remove_file(&calls);
+            send_agent(&bot, "압축하고멈춤").unwrap();
+            let seen = home.join("cli-shared").join(&bot);
+            let deadline = Instant::now() + patience(Duration::from_secs(10));
+            while !fs::read_to_string(&seen).unwrap().contains(r#""unsure":true"#) {
+                assert!(Instant::now() < deadline, "the compact was not kept");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            stop_turn(&bot).unwrap();
+            wait_idle(&bot);
+            let call = turn("여섯");
+            assert!(whole(&call), "{call}");
+
+            // News on a turn that did not answer is told again, whole.
+            crate::memory::append_shared("실패 때 생긴 줄").unwrap();
+            turn("실패해");
+            let call = turn("일곱");
+            assert!(whole(&call) && call.contains("실패 때 생긴 줄"), "{call}");
+
+            // Another group: all of it, and the former one is over.
+            crate::groups::save(&[group_of_bots("g1", "app", &[&mate]), group_of_bots("g2", "web", &[&bot])]).unwrap();
+            let call = turn("여덟");
+            assert!(whole(&call) && call.contains("웹 규칙 00"), "{call}");
+            assert!(call.contains("former group (app) no longer applies"), "{call}");
+            assert!(silent(&turn("아홉")));
+            crate::memory::append_group("g2", "웹 새 줄").unwrap();
+            let call = turn("열");
+            assert!(by_lines(&call) && call.contains("# Group memory (web)") && call.contains("웹 새 줄"), "{call}");
+
+            // Out of every group, also right after a compact.
+            turn("압축해");
+            crate::groups::save(&[group_of_bots("g1", "app", &[&mate])]).unwrap();
+            let call = turn("열하나");
+            assert!(whole(&call) && !call.contains("웹 규칙 00"), "{call}");
+            assert!(call.contains("former group (web) no longer applies"), "{call}");
+            assert!(silent(&turn("열둘")));
+
+            // Into a group from none: its rules come with the teammates.
+            crate::groups::save(&[group_of_bots("g2", "web", &[&bot, &mate])]).unwrap();
+            let call = turn("열셋");
+            assert!(whole(&call) && call.contains("웹 규칙 00") && call.contains("웹 새 줄"), "{call}");
+            assert!(!call.contains("former group"), "{call}");
+            for id in [&bot, &mate] {
+                remove_agent(id).unwrap();
+            }
+        });
+    }
+
     /// Told by its changed lines, a session still comes to know all of the
     /// memory: after a compact, also one in a stopped turn, in a new session,
     /// and back from another AI.
@@ -22506,12 +22678,13 @@ exec sleep 5"#;
             let home = paths::home_dir();
             let calls = home.join("calls");
             let answer = r#"'{"type":"text","data":"네"}' '{"type":"end","stopReason":"end_turn"}'"#;
+            // The turn to stop outlasts the wait, so its end cannot pass for the compact.
             let script = format!(
                 r#"printf '%s\n' "$@" > '{calls}'
 all="$*"
 # A recap of another AI's turn quotes earlier messages: only what follows it counts.
 case "${{all##*</chat>}}" in
-*압축하고멈춤*) printf '%s\n' '{{"type":"auto_compact_completed"}}' '{{"type":"text","data":"멈추기 전"}}'; exec sleep 30 ;;
+*압축하고멈춤*) printf '%s\n' '{{"type":"auto_compact_completed"}}' '{{"type":"text","data":"멈추기 전"}}'; exec sleep 90 ;;
 *압축해*) printf '%s\n' '{{"type":"auto_compact_completed"}}' {answer} ;;
 *한도*) printf '%s\n' '{{"type":"error","message":"usage limit reached"}}' ;;
 *) printf '%s\n' {answer} ;;

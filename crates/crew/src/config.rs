@@ -1812,10 +1812,13 @@ fn is_hangul(c: char) -> bool {
 /// alone. A bot in a `folder` with others sees that group first and the rest
 /// after, and is told to ask its group before the rest: one "ask the other
 /// bots" woke every bot on the PC.
+/// `itemized`: each teammate on a line of its own, so that two copies compare
+/// by the teammate.
 fn teammates_sentence(
     agent: &AgentConfig,
     roster: &[AgentConfig],
     folder: Option<&crate::groups::SidebarGroup>,
+    itemized: bool,
 ) -> String {
     let mut others: Vec<&AgentConfig> = roster.iter().filter(|a| a.id != agent.id).collect();
     others.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1824,17 +1827,19 @@ fn teammates_sentence(
     }
     let remote = others.iter().any(|a| a.id.contains('/'));
     let line = |list: &[&AgentConfig]| {
-        list.iter()
-            .map(|a| format!("{} — {}", a.id, a.display_name()))
-            .collect::<Vec<_>>()
-            .join("; ")
+        let each = list.iter().map(|a| format!("{} — {}", a.id, a.display_name()));
+        if itemized {
+            each.map(|mate| format!("\nTeammate: {mate}")).collect::<String>() + "\n"
+        } else {
+            format!(" {}.", each.collect::<Vec<_>>().join("; "))
+        }
     };
     let (mates, rest): (Vec<&AgentConfig>, Vec<&AgentConfig>) = others
         .into_iter()
         .partition(|a| folder.is_some_and(|f| crate::groups::holds(f, &a.id)));
     let mut s = match folder.filter(|_| !mates.is_empty()) {
         Some(g) => {
-            let mut s = format!("Your group ({}): {}.", g.name, line(&mates));
+            let mut s = format!("Your group ({}):{}", g.name, line(&mates));
             // Listed by name, every bot added or renamed anywhere made a new
             // note for every session, and the list was most of the note.
             if !rest.is_empty() {
@@ -1843,7 +1848,7 @@ fn teammates_sentence(
             s.push_str(" When you need teammates and the user did not say which, ask only your group. Reach the others only when the user names them or the work is theirs.");
             s
         }
-        None => format!("Teammates: {}.", line(&rest)),
+        None => format!("Teammates:{}", line(&rest)),
     };
     if remote {
         s.push_str(" An id with a `/` is a bot on someone else's PC, reached through a crew-router: `crew tell` it the same way, and its reply comes back to you; `crew remote list` prints them.");
@@ -1861,7 +1866,7 @@ pub fn roster_update_text(
         "You are `{}` ({}). {} A teammate is written `@<id>`; write them that way too, with no name before or after the id and no backticks or code around it. When the user writes one they are naming a teammate for YOU, and Crew does not pass the message on: stay in this session and, if you need them, actually run `crew tell <id> <text>`. Do not ask the user to switch chats. Do not pretend.",
         agent.id,
         agent.display_name(),
-        teammates_sentence(agent, roster, folder)
+        teammates_sentence(agent, roster, folder, false)
     )
 }
 
@@ -2002,6 +2007,30 @@ pub fn shared_memory_body(
     notes: &str,
     folder: Option<&crate::groups::SidebarGroup>,
 ) -> String {
+    shared_body(agent, roster, notes, folder, false)
+}
+
+/// Crew's own part of the shared memory note, a teammate to a line, for
+/// telling what changed in it.
+pub fn shared_memory_facts(
+    agent: &AgentConfig,
+    roster: &[AgentConfig],
+    folder: Option<&crate::groups::SidebarGroup>,
+) -> String {
+    let body = shared_body(Some(agent), roster, "", folder, true);
+    let crew = body.split_once(NOTES_HEADING).map_or(body.as_str(), |(crew, _)| crew);
+    format!("{}{crew}", user_name_line(crate::paths::user_name().as_deref()))
+}
+
+const NOTES_HEADING: &str = "\n# Notes\n";
+
+fn shared_body(
+    agent: Option<&AgentConfig>,
+    roster: &[AgentConfig],
+    notes: &str,
+    folder: Option<&crate::groups::SidebarGroup>,
+    itemized: bool,
+) -> String {
     let mut s = String::new();
     if let Some(agent) = agent {
         s.push_str(&format!(
@@ -2009,7 +2038,7 @@ pub fn shared_memory_body(
             agent.id,
             agent.display_name()
         ));
-        s.push_str(&teammates_sentence(agent, roster, folder));
+        s.push_str(&teammates_sentence(agent, roster, folder, itemized));
         let book = crate::perms::load_cached();
         // A sub bot reports to the bot that made it, and to no one else.
         let reports_to_maker = crate::perms::sub_of(&book, &agent.id).is_some()
@@ -2029,7 +2058,7 @@ pub fn shared_memory_body(
     } else {
         s.push_str(&all_teammates_sentence(roster));
     }
-    s.push_str("\n# Notes\n");
+    s.push_str(NOTES_HEADING);
     let notes = notes.trim();
     if notes.is_empty() {
         s.push_str("(none)\n");
@@ -4784,7 +4813,7 @@ mod tests {
             worktree: crate::groups::WorktreeChoice::On,
         };
         let group = folder("Crew", &["me", "mate"]);
-        let s = teammates_sentence(&me, &roster, Some(&group));
+        let s = teammates_sentence(&me, &roster, Some(&group), false);
         assert!(s.starts_with("Your group (Crew): mate — Mate."), "{s}");
         // Bots outside the group are not listed: `crew agent list` has them.
         assert!(!s.contains("far — Far"), "{s}");
@@ -4799,17 +4828,17 @@ mod tests {
         if let Some(far) = more.iter_mut().find(|a| a.id == "far") {
             far.name = "Far Away".into();
         }
-        assert_eq!(teammates_sentence(&me, &more, Some(&group)), s);
+        assert_eq!(teammates_sentence(&me, &more, Some(&group), false), s);
 
         // Everyone is in the group: no empty "Other teammates".
         let all = folder("Crew", &["me", "mate", "far"]);
-        let s = teammates_sentence(&me, &roster, Some(&all));
+        let s = teammates_sentence(&me, &roster, Some(&all), false);
         assert!(!s.contains("Other teammates"), "{s}");
 
         // Alone in its group, or in none: the plain list, no rule.
         let alone = folder("Solo", &["me"]);
         for g in [Some(&alone), None] {
-            let s = teammates_sentence(&me, &roster, g);
+            let s = teammates_sentence(&me, &roster, g, false);
             assert_eq!(s, "Teammates: far — Far; mate — Mate.");
         }
     }

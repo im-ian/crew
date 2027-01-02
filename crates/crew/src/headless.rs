@@ -490,6 +490,7 @@ fn notes_folded(agent_id: &str) {
     memory_events().remove(agent_id);
     crate::cli_copies::untell(agent_id, Kind::Memory);
     crate::cli_copies::untell(agent_id, Kind::Lessons);
+    unsure_of_shared(agent_id);
     if let Some(mut known) = load_memory_seen(agent_id).filter(|k| k.seen != k.start) {
         known.seen = known.start.clone();
         let _ = save_memory_seen(agent_id, &known);
@@ -524,31 +525,44 @@ fn own_memory_for_turn(
 /// removed. The whole memory when it knows none of it, when lines changed
 /// places, or when that is no longer. None when only blank lines differ.
 fn memory_delta_note(before: &str, now: &str) -> Option<String> {
-    let rows = |text: &'_ str| -> Vec<String> {
-        text.lines().map(str::trim_end).filter(|l| !l.is_empty()).map(str::to_string).collect()
-    };
     let (old, new) = (rows(before), rows(now));
     let whole = memory_note(now);
     if old.is_empty() || new.is_empty() {
         return (old != new).then_some(whole);
     }
-    let (kept_old, removed) = split_shared(&old, &new);
-    let (kept_new, added) = split_shared(&new, &old);
-    if kept_old != kept_new {
+    let Some(changed) = changed_lines(&old, &new) else {
         return Some(whole);
-    }
-    if added.is_empty() && removed.is_empty() {
+    };
+    if changed.is_empty() {
         return None;
     }
-    let mut note = "[crew system] Your memory changed since you last saw it. Only what differs \
-        is below; the rest of your `# Your memory` section still holds."
-        .to_string();
+    let note = format!(
+        "[crew system] Your memory changed since you last saw it. Only what differs \
+         is below; the rest of your `# Your memory` section still holds.{changed}"
+    );
+    Some(if note.len() < whole.len() { note } else { whole })
+}
+
+/// The lines of `text` that say something.
+fn rows(text: &str) -> Vec<String> {
+    text.lines().map(str::trim_end).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+/// The lines `new` adds to `old` and takes from it, as a note shows them: empty
+/// for none. None when lines changed places, which the two lists cannot say.
+fn changed_lines(old: &[String], new: &[String]) -> Option<String> {
+    let (kept_old, removed) = split_shared(old, new);
+    let (kept_new, added) = split_shared(new, old);
+    if kept_old != kept_new {
+        return None;
+    }
+    let mut note = String::new();
     for (tag, what, lines) in [("added", "New lines", added), ("removed", "Lines no longer in it", removed)] {
         if !lines.is_empty() {
             note.push_str(&format!("\n{what}:\n<{tag}>\n{}\n</{tag}>", lines.join("\n")));
         }
     }
-    Some(if note.len() < whole.len() { note } else { whole })
+    Some(note)
 }
 
 /// `lines` split into those `other` has too, each as often as it has them, and
@@ -673,47 +687,147 @@ fn memory_note(memory: &str) -> String {
     )
 }
 
+/// The shared memory note and the parts a change in it is told by.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+struct SharedSeen {
+    /// The note as it reads.
+    note: String,
+    /// Crew's own part, a teammate to a line.
+    crew: String,
+    /// The shared notes.
+    notes: String,
+    group: Option<GroupSeen>,
+    /// The session may not hold this: the next note goes whole. The group is
+    /// still the last one it was told of.
+    #[serde(default)]
+    unsure: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct GroupSeen {
+    id: String,
+    name: String,
+    notes: String,
+}
+
 /// The system prompt keeps the instructions a session started with. Shared
 /// memory, including the live teammate list, rides in the prompt instead. A
 /// slash command has to stay the first line. A path is not a command.
-fn shared_note_for_turn(
+fn shared_for_turn(
     prompt: &str,
     agent: &AgentConfig,
     roster: &[AgentConfig],
-) -> Option<String> {
+) -> Option<SharedSeen> {
     if crate::daemon::is_slash_command(prompt) {
         return None;
     }
     // A representative answers people on other PCs: it gets the team's notes
     // and none of this PC's.
     if let Some(note) = crate::remote::rep_note(agent, roster) {
-        return Some(note);
+        return Some(SharedSeen { note, ..SharedSeen::default() });
     }
     // Read once, so the teammate list and the group notes name one group.
     let folder = crate::groups::folder_of(&agent.id);
-    let mut note = crate::config::shared_memory_note(
-        agent,
-        roster,
-        &crate::memory::read_shared(),
-        folder.as_ref(),
-    );
-    note.push_str(&crate::config::group_memory_section(
-        crate::memory::group_notes(folder.as_ref()).as_ref(),
-    ));
-    Some(note)
+    let notes = crate::memory::read_shared();
+    let group = crate::memory::group_notes(folder.as_ref());
+    let mut note = crate::config::shared_memory_note(agent, roster, &notes, folder.as_ref());
+    note.push_str(&crate::config::group_memory_section(group.as_ref()));
+    Some(SharedSeen {
+        note,
+        crew: crate::config::shared_memory_facts(agent, roster, folder.as_ref()),
+        notes,
+        group: folder.zip(group).map(|(folder, (name, notes))| GroupSeen { id: folder.id, name, notes }),
+        unsure: false,
+    })
 }
 
-fn load_shared_seen(agent_id: &str) -> Option<String> {
-    fs::read_to_string(paths::cli_shared_path(agent_id)).ok()
+fn shared_note_for_turn(
+    prompt: &str,
+    agent: &AgentConfig,
+    roster: &[AgentConfig],
+) -> Option<String> {
+    shared_for_turn(prompt, agent, roster).map(|shared| shared.note)
 }
 
-fn save_shared_seen(agent_id: &str, note: Option<&str>) {
-    let path = paths::cli_shared_path(agent_id);
-    let Some(note) = note else {
-        let _ = fs::remove_file(path);
-        return;
+/// What a session that holds `held` is told of `now`: the lines that differ,
+/// part by part. None when the whole note has to go, or is not much longer.
+fn shared_delta_note(held: &SharedSeen, now: &SharedSeen) -> Option<String> {
+    let part = |title: &str, before: &str, after: &str| -> Option<String> {
+        // Both sides, so that a removed line cannot show a value either.
+        let hidden = |text: &str| rows(&crate::secrets::redact(text));
+        let changed = changed_lines(&hidden(before), &hidden(after))?;
+        Some(if changed.is_empty() { changed } else { format!("\n{title}{changed}") })
     };
-    let _ = crate::cli_copies::write(&path, note);
+    // Another group than the one held, or a first one: its notes are all news,
+    // and only the whole note carries them.
+    let group_of = |seen: &SharedSeen| seen.group.as_ref().map(|group| group.id.clone());
+    if group_of(held) != group_of(now) {
+        return None;
+    }
+    let mut parts = part("Your name, teammates and Crew's rules:", &held.crew, &now.crew)?;
+    parts.push_str(&part("# Notes", &held.notes, &now.notes)?);
+    if let (Some(before), Some(after)) = (&held.group, &now.group) {
+        parts.push_str(&part(&format!("# Group memory ({})", after.name), &before.notes, &after.notes)?);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let note = format!(
+        "[crew system] Shared memory changed. Only what differs from what you were given is \
+         below; the rest still holds. Do not answer this note.{parts}"
+    );
+    // Close to the whole, the whole reads better.
+    (note.len() * 4 < now.note.len() * 3).then_some(note)
+}
+
+/// The shared memory note of this turn's prompt, if any. `text` is the note as
+/// it goes out, `held` what the resumed session was last given.
+fn shared_turn_note(
+    by_lines: bool,
+    every_turn: bool,
+    resume: bool,
+    held: Option<&SharedSeen>,
+    text: &str,
+    now: &SharedSeen,
+) -> Option<String> {
+    let held = held.filter(|_| resume);
+    let sure = held.filter(|held| !held.unsure);
+    if !shared_note_due(every_turn, resume, sure.map(|held| held.note.as_str()), text) {
+        return None;
+    }
+    // Another group, or none: nothing in the new note says the old one is over.
+    let former = held
+        .and_then(|held| held.group.as_ref())
+        .filter(|former| now.group.as_ref().map(|group| &group.id) != Some(&former.id));
+    if let Some(former) = former {
+        return Some(format!(
+            "{text}The memory of your former group ({}) no longer applies.\n",
+            former.name
+        ));
+    }
+    let delta = sure.filter(|_| by_lines).and_then(|held| shared_delta_note(held, now));
+    Some(delta.unwrap_or_else(|| text.to_string()))
+}
+
+fn load_shared_seen(agent_id: &str) -> Option<SharedSeen> {
+    let raw = fs::read_to_string(paths::cli_shared_path(agent_id)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn save_shared_seen(agent_id: &str, seen: &SharedSeen) {
+    if let Ok(json) = serde_json::to_string(seen) {
+        let _ = crate::cli_copies::write(&paths::cli_shared_path(agent_id), &json);
+    }
+}
+
+/// The session may not hold the copy it was last given: a compact folded it,
+/// or a turn that carried news did not finish.
+fn unsure_of_shared(agent_id: &str) {
+    crate::cli_copies::untell(agent_id, Kind::Shared);
+    if let Some(mut seen) = load_shared_seen(agent_id).filter(|seen| !seen.unsure) {
+        seen.unsure = true;
+        save_shared_seen(agent_id, &seen);
+    }
 }
 
 /// Whether this turn's prompt carries the shared memory note. A resumed
@@ -1643,13 +1757,21 @@ fn run_turn(
     let (lessons_seen, lessons_note) = lessons_for_turn(resume, known, &lessons_now.text, &prompt);
     let instructions = with_lessons(&memory_seen.start, &lessons_seen.start);
     let shared_every_turn = cfg.prompt_mode() || program == "codex";
+    // As the lessons and the memory: only a CLI that says when it compacts is
+    // told by the lines. A representative's note has no parts.
+    let shared_by_lines = says_compacts(&cfg) && !shared_every_turn && !crate::remote::is_rep(&cfg.id);
     let shared_seen = load_shared_seen(&session.id);
-    let shared_live = shared_note_for_turn(&prompt, &cfg, &roster)
-        .map(|note| Note::new(&session.id, Kind::Shared, &note, shared_seen.as_deref().filter(|_| resume)));
-    let shared_note = shared_live
-        .as_ref()
-        .map(|note| note.text.clone())
-        .filter(|note| shared_note_due(shared_every_turn, resume, shared_seen.as_deref(), note));
+    let shared_live = shared_for_turn(&prompt, &cfg, &roster).map(|now| {
+        let held = shared_seen.as_ref().filter(|seen| resume && !seen.unsure).map(|seen| seen.note.as_str());
+        (Note::new(&session.id, Kind::Shared, &now.note, held), now)
+    });
+    let shared_note = shared_live.as_ref().and_then(|(live, now)| {
+        shared_turn_note(shared_by_lines, shared_every_turn, resume, shared_seen.as_ref(), &live.text, now)
+    });
+    // Until the turn answers, the news may not have reached the session.
+    if shared_note.is_some() {
+        unsure_of_shared(&session.id);
+    }
     // A slash command such as `/compact` can rewrite what the session holds.
     let slash = crate::daemon::is_slash_command(&prompt);
     // The CLI says it is compacting only once it is up, and not every CLI
@@ -2044,11 +2166,12 @@ fn run_turn(
             }
             // The copy the session now holds, unless a compact may have folded it.
             if outcome.compacted || slash {
-                save_shared_seen(&session.id, None);
+                unsure_of_shared(&session.id);
             } else if outcome.got_text && !dead {
-                if let Some(note) = &shared_live {
-                    save_shared_seen(&session.id, Some(&note.text));
-                    note.told(&session.id, Kind::Shared, Some(&note.text));
+                if let Some((live, now)) = &shared_live {
+                    let seen = SharedSeen { note: live.text.clone(), ..now.clone() };
+                    save_shared_seen(&session.id, &seen);
+                    live.told(&session.id, Kind::Shared, Some(&live.text));
                 }
             }
             if dead {
@@ -7523,6 +7646,46 @@ mod tests {
         assert!(shared_note_due(false, true, Some("a"), "b"));
         // After a compact the copy is forgotten, so the next turn sends it.
         assert!(shared_note_due(false, true, None, "a"));
+    }
+
+    #[test]
+    fn shared_memory_goes_by_lines_only_when_that_says_it() {
+        let body: String = (0..20).map(|n| format!("줄 {n:02} 그대로 있는 긴 공유 메모\n")).collect();
+        let seen = |notes: &str| SharedSeen {
+            note: format!("[crew system] Shared memory.\n{notes}"),
+            notes: notes.into(),
+            ..SharedSeen::default()
+        };
+        let held = seen(&body);
+        let now = seen(&format!("{body}새 줄\n"));
+        let told = |by_lines: bool, every_turn: bool, held: &SharedSeen, now: &SharedSeen| {
+            shared_turn_note(by_lines, every_turn, true, Some(held), &now.note, now)
+        };
+        let delta = told(true, false, &held, &now).unwrap();
+        assert!(delta.contains("<added>\n새 줄\n</added>") && !delta.contains("줄 00"), "{delta}");
+        assert_eq!(told(true, false, &held, &held), None);
+        // A CLI that does not say when it compacts is told everything.
+        assert_eq!(told(false, false, &held, &now), Some(now.note.clone()));
+        assert_eq!(told(false, true, &held, &held), Some(held.note.clone()));
+        // Two lists cannot say that lines changed places.
+        let mut lines: Vec<&str> = body.lines().collect();
+        lines.swap(0, 1);
+        let swapped = seen(&lines.join("\n"));
+        assert_eq!(told(true, false, &held, &swapped), Some(swapped.note.clone()));
+        // Mostly new, the whole reads better.
+        let rewritten = seen(&body.replace("그대로", "새로 쓴"));
+        assert_eq!(told(true, false, &held, &rewritten), Some(rewritten.note.clone()));
+    }
+
+    /// The file of an earlier version holds the note alone: nothing to compare
+    /// by lines, so the whole note goes once.
+    #[test]
+    fn an_old_copy_of_the_shared_note_is_not_read_as_told() {
+        crate::paths::testing::with_home("shared-old-copy", || {
+            let path = paths::cli_shared_path("old-copy");
+            crate::cli_copies::write(&path, "[crew system] Shared memory.\n옛 사본\n").unwrap();
+            assert_eq!(load_shared_seen("old-copy"), None);
+        });
     }
 
     #[test]
