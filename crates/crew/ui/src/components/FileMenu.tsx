@@ -4,8 +4,11 @@ import { api, errMsg, type FileState } from "../api";
 import { loadLocks, setFileLock, useFileLocks } from "../fileLocks";
 import { FILE_TRASHED, LOCKED_FILE, fileAt, fileMenuItems, folderOf } from "../fileMenu";
 import { opensInPanel, type FileTarget } from "../fileRef";
+import { canWriteClipboardImage } from "../clipboard";
+import { mediaAnswer, needsCopy } from "../hiddenMedia";
+import { copyPicture } from "../pictureCopy";
 import { expandHome } from "../homeDir";
-import { Bookmark, BookmarkX, MessageSquareShare, Reply, ThumbsDown, ThumbsUp } from "../icons";
+import { Bookmark, BookmarkX, Copy, MessageSquareShare, Reply, ThumbsDown, ThumbsUp } from "../icons";
 import { useT } from "../LocaleContext";
 import { fileSrc } from "../transport";
 import { isCrewUpload } from "../uploadGone";
@@ -24,9 +27,19 @@ type Menu = {
   state: FileState;
   inComposer: boolean;
   name: string | null;
+  /** The picture the press was on, as it is on screen; null when on none. */
+  shown: { src: string; quarters: number } | null;
   /** The chat's picture group the press was in, and the picture as the chat names it. */
   picture: { row: Element; path: string | null } | null;
 };
+
+/** Where to read a picture that is not on screen; under a hidden folder, Crew's copy of it. */
+async function fileUrl(path: string): Promise<string> {
+  if (!needsCopy(path)) return fileSrc(path);
+  const answer = mediaAnswer((await api.mediaPaths([path]))[0]);
+  if (!("path" in answer)) throw new Error(answer.reason);
+  return fileSrc(answer.path);
+}
 
 /** The written name, only for a phone's long press of a chat file chip. */
 function pressedName(e: MouseEvent): string | null {
@@ -78,8 +91,9 @@ export function FileMenu({
       const inComposer = e.target instanceof Element && !!e.target.closest(".composer, .choice-card");
       const name = pressedName(e);
       const row = e.target instanceof Element ? e.target.closest(".media-row") : null;
-      const image = e.target instanceof Element && !!e.target.closest("img");
-      const picture = row ? { row, path: image ? target.path : null } : null;
+      const img = e.target instanceof Element ? e.target.closest("img") : null;
+      const shown = img ? { src: img.currentSrc || img.src, quarters: Number(img.dataset.quarters) || 0 } : null;
+      const picture = row ? { row, path: img ? target.path : null } : null;
       const written = expandHome(target.path);
       void api
         .resolveFile(written, target)
@@ -89,7 +103,7 @@ export function FileMenu({
           if (seq !== asked.current) return;
           // Another device may have locked it since.
           if (isCrewUpload(found.path)) void loadLocks();
-          setMenu({ x, y, inComposer, name, picture, target: { ...target, path: found.path }, state: found.state });
+          setMenu({ x, y, inComposer, name, shown, picture, target: { ...target, path: found.path }, state: found.state });
         });
     }
     document.addEventListener("contextmenu", onMenu, true);
@@ -146,6 +160,18 @@ export function FileMenu({
       setMenu(null);
       act();
     };
+    const copyImage =
+      fileMedia(path) === "image" && canWriteClipboardImage()
+        ? run(() => {
+            // Called in the press: the phone's browser drops it after a wait.
+            void copyPicture(menu.shown?.src ?? fileUrl(path), menu.shown?.quarters).then(
+              (done) => done && notify(t("common.copied"), "ok"),
+              failed,
+            );
+          })
+        : undefined;
+    // In the chat it sits under the picture's reply, as a balloon's copy does.
+    const underReply = !!menu.picture?.path;
     items = fileMenuItems({
       state: menu.state,
       web: isWeb(),
@@ -167,6 +193,7 @@ export function FileMenu({
       t,
       on: {
         open: run(() => (shows ? openFile(menu.target) : void openInTab(fileSrc(path)))),
+        ...(!underReply && copyImage ? { copyImage } : null),
         openWith: run(() => void api.openPath(path).catch(failed)),
         reveal: run(() => void api.revealPath(path).catch(failed)),
         copyPath: run(() => copy(path)),
@@ -179,24 +206,34 @@ export function FileMenu({
         trash: run(() => setTrashing(path)),
       },
     });
-    if (menu.picture) items = [...pictureItems(menu.picture, run), ...items];
+    if (menu.picture) {
+      const copy: MenuEntry | null =
+        underReply && copyImage
+          ? { type: "action", icon: Copy, label: t("image.copy"), onClick: copyImage, disabled: menu.state !== "exists" }
+          : null;
+      items = [...pictureItems(menu.picture, run, copy), ...items];
+    }
   }
 
-  /** What a picture in the chat offers above its file's rows: a reply, its message's forward and thumbs. */
+  /** What a picture in the chat offers above its file's rows: a reply and its copy, its message's forward and thumbs. */
   function pictureItems(
     { row, path }: NonNullable<Menu["picture"]>,
     run: (act: () => void) => () => void,
+    copy: MenuEntry | null,
   ): MenuEntry[] {
     const top: MenuEntry[] = [];
     const own = path ? pictureRows.get(row) : undefined;
     if (own) {
       top.push({ type: "action", icon: Reply, label: t("thread.reply"), onClick: run(() => own.reply(path!)) });
+      if (copy) top.push(copy);
       const mark = own.bookmark(path!);
       if (mark) {
         const label = t(mark.on ? "bookmark.remove" : "bookmark.add");
         top.push({ type: "action", icon: mark.on ? BookmarkX : Bookmark, label, onClick: run(mark.toggle) });
       }
       top.push({ type: "sep" });
+    } else if (copy) {
+      top.push(copy, { type: "sep" });
     }
     const forward = row.querySelector<HTMLElement>(":scope > .msg-actions .forward-btn");
     if (forward) {

@@ -8,7 +8,8 @@ import { translate } from "../i18n";
 import { readFileSync } from "node:fs";
 import { setPreviewSubject } from "../previewNote";
 import { api } from "../api";
-import { MediaPreview, composerInset, orientCanvas } from "./MediaPreview";
+import { orientCanvas } from "../pictureCopy";
+import { MediaPreview, composerInset } from "./MediaPreview";
 import { primeShownMedia, resetShownMedia } from "../hiddenMedia";
 
 const writeClipboardImage = vi.hoisted(() =>

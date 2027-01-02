@@ -45,6 +45,16 @@ vi.mock("../api", async (original) => {
   };
 });
 
+const { copyPicture, clipboard } = vi.hoisted(() => ({
+  copyPicture: vi.fn<(src: string | Promise<string>, quarters?: number) => Promise<boolean>>(),
+  clipboard: { can: true },
+}));
+vi.mock("../clipboard", async (original) => ({
+  ...(await original<typeof import("../clipboard")>()),
+  canWriteClipboardImage: () => clipboard.can,
+}));
+vi.mock("../pictureCopy", () => ({ copyPicture }));
+
 vi.mock("../transport", async (original) => ({
   ...(await original<typeof import("../transport")>()),
   fileSrc: (path: string) => "file://" + path,
@@ -69,6 +79,7 @@ let host: HTMLDivElement;
 const onReply = vi.fn<(target: ReplyTarget) => void>();
 
 const onBookmark = vi.fn();
+const notify = vi.fn();
 let shown = bot;
 
 async function draw(message: ChatMessage) {
@@ -94,7 +105,7 @@ async function redraw(message: ChatMessage) {
           onSelectAgent={() => {}}
           onReply={onReply}
         />
-        <FileMenu openFile={() => {}} attach={() => null} notify={() => {}} />
+        <FileMenu openFile={() => {}} attach={() => null} notify={notify} />
         <BubbleMenu />
       </>,
     ),
@@ -116,6 +127,9 @@ beforeEach(() => {
   onReply.mockClear();
   onBookmark.mockClear();
   shown = bot;
+  notify.mockClear();
+  clipboard.can = true;
+  copyPicture.mockReset().mockResolvedValue(true);
   act(() => resetFeedbackStore());
 });
 
@@ -145,7 +159,7 @@ describe("a message's pictures", () => {
   it("offer a right-clicked picture alone above its file's rows", async () => {
     await draw(said(PICS));
     await rightClick(all(".media-row img")[1]);
-    expect(rows(".file-menu").slice(0, 4)).toEqual(["답장", "북마크에 넣기", "좋아요", "아쉬워요"]);
+    expect(rows(".file-menu").slice(0, 5)).toEqual(["답장", "클립보드에 복사", "북마크에 넣기", "좋아요", "아쉬워요"]);
     await click(all(".file-menu .ctx button")[0]);
     expect(onReply.mock.lastCall![0]).toMatchObject({ from: "picture", text: "/tmp/b.png" });
     expect(onReply.mock.lastCall![0].refs).toBeUndefined();
@@ -252,15 +266,15 @@ describe("a picture bookmark", () => {
   it("is taken of one picture from its right click menu, between the reply and the thumbs", async () => {
     await draw(said(PICS));
     await rightClick(all(".media-row img")[1]);
-    expect(rows(".file-menu").slice(0, 4)).toEqual(["답장", "북마크에 넣기", "좋아요", "아쉬워요"]);
-    await click(all(".file-menu .ctx button")[1]);
+    expect(rows(".file-menu").slice(0, 5)).toEqual(["답장", "클립보드에 복사", "북마크에 넣기", "좋아요", "아쉬워요"]);
+    await click(all(".file-menu .ctx button")[2]);
     expect(onBookmark.mock.calls).toEqual([["r1", true, image("/tmp/b.png")]]);
     shown = keeps("/tmp/b.png");
     await redraw(said(PICS));
     await rightClick(all(".media-row img")[1]);
-    expect(rows(".file-menu")[1]).toBe("북마크에서 빼기");
+    expect(rows(".file-menu")[2]).toBe("북마크에서 빼기");
     await rightClick(all(".media-row img")[0]);
-    expect(rows(".file-menu")[1]).toBe("북마크에 넣기");
+    expect(rows(".file-menu")[2]).toBe("북마크에 넣기");
   });
 
   it("knows a name the message writes with escapes", async () => {
@@ -322,7 +336,7 @@ describe("marks on single pictures of a group", () => {
   it("moves the mark of the one picture pressed", async () => {
     await draw(said(PICS));
     await rightClick(all(".media-row img")[1]);
-    await click(all(".file-menu .ctx button")[1]);
+    await click(all(".file-menu .ctx button")[2]);
     shown = keeps("/tmp/b.png");
     await redraw(said(PICS));
     expect(all(".md-shot .bookmark-mark.bookmark-in")).toHaveLength(1);
@@ -333,5 +347,53 @@ describe("marks on single pictures of a group", () => {
     shown = keeps("/tmp/b.png");
     await draw(said("![a](/tmp/a.png)\n\n![b](/tmp/b.png)"));
     expect(all(".media-row .md-lone").map((cell) => !!cell.querySelector(".bookmark-mark"))).toEqual([false, true]);
+  });
+});
+
+describe("copying a picture from its menu", () => {
+  const item = () => all(".file-menu .ctx button").find((b) => b.textContent === "클립보드에 복사");
+
+  it("copies the one pressed, under the reply, and says so", async () => {
+    await draw(said(`설명\n\n${PICS}`));
+    await rightClick(all(".media-row img")[1]);
+    expect(rows(".file-menu").slice(0, 2)).toEqual(["답장", "클립보드에 복사"]);
+    await click(item()!);
+    expect(copyPicture.mock.calls).toEqual([["file:///tmp/b.png", 0]]);
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining("복사"), "ok");
+  });
+
+  it("says why when it could not", async () => {
+    copyPicture.mockRejectedValue(new Error("no decoder"));
+    await draw(said(PICS));
+    await rightClick($(".media-row img"));
+    await click(item()!);
+    expect(notify).toHaveBeenCalledWith("하지 못했어요: no decoder", "error");
+  });
+
+  it("is not offered where no picture can be put on the clipboard", async () => {
+    clipboard.can = false;
+    await draw(said(PICS));
+    await rightClick($(".media-row img"));
+    expect(rows(".file-menu")).toContain("경로 복사");
+    expect(item()).toBeUndefined();
+  });
+
+  it("leads the path copies outside the chat, and is not there for other files", async () => {
+    await draw(said(PICS));
+    const file = (path: string) => {
+      const el = document.body.appendChild(document.createElement("div"));
+      el.setAttribute("data-file", path);
+      return el;
+    };
+    await rightClick(file("/tmp/list.png"));
+    const names = rows(".file-menu");
+    expect(names[names.indexOf("경로 복사") - 1]).toBe("클립보드에 복사");
+    await click(item()!);
+    expect(await copyPicture.mock.calls[0][0]).toBe("file:///tmp/list.png");
+    for (const path of ["/tmp/notes.md", "/tmp/clip.mp4"]) {
+      await rightClick(file(path));
+      expect(rows(".file-menu")).toContain("경로 복사");
+      expect(item()).toBeUndefined();
+    }
   });
 });
