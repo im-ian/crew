@@ -633,7 +633,9 @@ html.peek-resizing * {
 .plan-usage-pop .plan-usage { padding: 0; }
 .plan-usage-pop .plan-usage-meter { background: var(--menu-line); }
 .plan-usage-empty { margin: 0; font-size: 12px; color: var(--muted); }
-.dialog.plan-usage-modal h3 { margin-bottom: var(--space-16); }
+/* The space goes under the head: a margin on the title is counted when the head
+   centers it, and lifts it off the buttons beside it. */
+.plan-usage-modal > .dialog-head { margin-bottom: var(--space-16); }
 .plan-usage-detail { display: flex; flex-direction: column; gap: var(--space-12, 12px); }
 .plan-usage-card {
   display: flex;

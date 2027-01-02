@@ -25,6 +25,18 @@ describe("styles.css", () => {
     for (const [rule] of filled) expect(rule).toContain("color: var(--bg);");
   });
 
+  it("puts no margin above or under a title in a dialog's head", () => {
+    // The head centers the title with its margins, so one side's margin moves
+    // the words off the buttons beside them.
+    const rules = source.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g);
+    const titled = /(\.dialog(-head)?|-dialog|-modal)(?![\w-])[^,]*(\sh3|\.dialog-title)(?![\w-])|^\s*\.dialog-title(?![\w-])/;
+    const margin = /(^|;|\s)margin(-top|-bottom|-block[\w-]*)?:(?!\s*0\s*(;|$))/;
+    const offending = [...rules]
+      .filter(([, selector, body]) => selector.split(",").some((s) => titled.test(s)) && margin.test(body.trim()))
+      .map(([, selector]) => selector.trim());
+    expect(offending).toEqual([]);
+  });
+
   it("keeps a confirm above a sheet and a window, with one scrim", () => {
     const root = source.slice(source.indexOf(":root {"), source.indexOf("}", source.indexOf(":root {")));
     expect(root).toMatch(/--z-window:\s*25/);
