@@ -29,6 +29,13 @@ use crate::targeting::{self, TurnOrigin};
 mod answer_tests;
 mod answers;
 mod done;
+mod going_down;
+#[cfg(test)]
+mod going_down_tests;
+pub(crate) use going_down::turn_ends;
+use going_down::{is_cut_off, own_turn_ended};
+#[cfg(test)]
+use going_down::cut_off;
 mod manage;
 mod secret_gate;
 #[cfg(test)]
@@ -4518,7 +4525,7 @@ fn start_delivery(
         Err(_) => {
             // The turn it would have replaced, if any, is still the one on.
             if let Some(before) = recorded {
-                update_waits(id, |saved| saved.turn = before);
+                update_waits(id, |saved| (saved.turn, saved.own) = (before.turn, before.own));
             }
             if armed {
                 forget_prompt(id);
@@ -5441,7 +5448,7 @@ fn end_serial(agent: &str) -> VecDeque<SerialJob> {
         *epoch = epoch.wrapping_add(1);
         (*epoch, jobs)
     };
-    note_turn_over(agent);
+    note_turns_stopped(agent);
     note_epoch(agent, epoch);
     jobs
 }
@@ -6609,6 +6616,9 @@ struct AgentWaits {
     /// cut off and runs on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<SavedTurn>,
+    /// A turn the CLI opened by itself, and that is not over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<going_down::SavedOwn>,
     /// `crew tell --fyi` notes not read yet. They go on the next prompt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fyis: Vec<SavedFyi>,
@@ -6639,7 +6649,7 @@ impl AgentWaits {
     /// The end of a turn with nothing waiting does not need a file. The epoch
     /// is worth keeping once a tell or a parked line already is.
     fn tracks_epoch(&self) -> bool {
-        self.epoch > 0 || !self.parked.is_empty() || !self.tells.is_empty() || self.turn.is_some()
+        self.epoch > 0 || !self.parked.is_empty() || !self.tells.is_empty() || self.turn.is_some() || self.own.is_some()
     }
 
     /// The words in it, masked as the chat's file has them. Ids are left.
@@ -6648,7 +6658,8 @@ impl AgentWaits {
             return 0;
         }
         let mut n = 0u64;
-        let turn = self.turn.iter_mut().flat_map(|t| std::iter::once(&mut t.text).chain(t.after.iter_mut().map(|j| &mut j.text)));
+        let turns = self.turn.iter_mut().chain(self.own.iter_mut().map(|own| &mut own.turn));
+        let turn = turns.flat_map(|t| std::iter::once(&mut t.text).chain(t.after.iter_mut().map(|j| &mut j.text)));
         let waiting = self.tells.iter_mut().map(|t| &mut t.text).chain(self.fyis.iter_mut().map(|f| &mut f.text));
         let watch = self.watch.iter_mut().flat_map(|w| &mut w.what).chain(&mut self.task);
         let answers = self.held.iter_mut().map(|h| &mut h.text).chain(self.wakes.iter_mut().map(|w| &mut w.text));
@@ -6857,6 +6868,7 @@ fn store_waits(id: &str, saved: &AgentWaits) -> bool {
         && saved.parked.is_empty()
         && saved.tells.is_empty()
         && saved.turn.is_none()
+        && saved.own.is_none()
         && saved.fyis.is_empty()
         && saved.held.is_empty()
         && saved.wakes.is_empty()
@@ -7081,23 +7093,6 @@ fn forget_wait(id: &str, msg_id: &str) {
 /// off after that is given up on, with a note in the chat.
 const MAX_TURN_RESUMES: u32 = 3;
 
-fn is_cut_off(id: &str) -> bool {
-    CUT_OFF
-        .get()
-        .and_then(|set| set.lock().ok().map(|set| set.contains(id)))
-        .unwrap_or(false)
-}
-
-/// Stop `session`'s turn as the daemon goes down. Its record stays for the
-/// next daemon, and so does its CLI session, so that turn picks up where it
-/// stopped. Nothing put back here would outlive this process.
-fn cut_off(session: &Arc<HeadlessSession>) {
-    if let Ok(mut set) = CUT_OFF.get_or_init(|| Mutex::new(HashSet::new())).lock() {
-        set.insert(session.id.clone());
-    }
-    headless::halt(session);
-}
-
 /// `prompt` is going to `id`'s CLI now. Recorded first, so a turn that ends
 /// at once cannot finish before its record and leave it behind. A prompt that
 /// sends a cut-off turn on keeps that turn's text and count. Returns what was
@@ -7109,13 +7104,20 @@ fn note_turn_started(
     msg_id: Option<&str>,
     origin: &TurnOrigin,
     epoch: u64,
-) -> Option<Option<SavedTurn>> {
+) -> Option<Recorded> {
     // A terminal's turn is read off its screen, and a representative's job
     // lives with the router. Neither is sent on from here.
     if headless_of(id).is_none() || crate::remote::is_rep(id) {
         return None;
     }
     Some(record_turn(id, asked, prompt, msg_id, origin, epoch))
+}
+
+/// The records a start replaced.
+#[derive(Default)]
+struct Recorded {
+    turn: Option<SavedTurn>,
+    own: Option<going_down::SavedOwn>,
 }
 
 fn record_turn(
@@ -7125,15 +7127,24 @@ fn record_turn(
     msg_id: Option<&str>,
     origin: &TurnOrigin,
     epoch: u64,
-) -> Option<SavedTurn> {
-    let mut before = None;
+) -> Recorded {
+    let mut before = Recorded::default();
     update_waits(id, |saved| {
-        before = saved.turn.take();
-        let (text, resumes) = match &before {
+        before = Recorded { turn: saved.turn.clone(), own: saved.own.clone() };
+        saved.epoch = saved.epoch.max(epoch);
+        // One the CLI had opened by itself goes on, ahead of the prompt that
+        // waited behind it: that one's record stays for its own start.
+        if let Some(own) = saved.own.as_mut().filter(|own| resume_prompt(&own.turn) == asked) {
+            own.no = None;
+            own.turn.resumes += 1;
+            own.turn.epoch = epoch;
+            own.turn.after.clear();
+            return;
+        }
+        let (text, resumes) = match &before.turn {
             Some(old) if resume_prompt(old) == asked => (old.text.clone(), old.resumes + 1),
             _ => (prompt.to_string(), 0),
         };
-        saved.epoch = saved.epoch.max(epoch);
         saved.turn = Some(SavedTurn {
             text,
             msg_id: msg_id.map(str::to_string),
@@ -7146,20 +7157,40 @@ fn record_turn(
     before
 }
 
-/// `id`'s turn is over: answered, stopped, or put back in the inbox. A turn
-/// the daemon cuts off on its way down is not over.
+/// `id`'s turn is over: answered, or put back in the inbox. A turn the daemon
+/// cuts off on its way down is not over.
+///
+/// Not for one the CLI opened by itself (`own_turn_ended`): that one may be
+/// open by the time the prompt before it closes.
 fn note_turn_over(id: &str) {
     if is_cut_off(id) {
         return;
     }
-    update_waits(id, |saved| saved.turn = None);
+    update_waits(id, |saved| {
+        // Sent on after a restart, or going on in the process of the turn
+        // before it, such a turn ends as a prompted one does.
+        if saved.own.as_ref().is_some_and(|own| own.no.is_none()) {
+            saved.own = None;
+        } else {
+            saved.turn = None;
+        }
+    });
+}
+
+/// `id` was stopped, or its session goes: nothing it was on is sent on.
+fn note_turns_stopped(id: &str) {
+    if is_cut_off(id) {
+        return;
+    }
+    update_waits(id, |saved| (saved.turn, saved.own) = (None, None));
 }
 
 /// What waits on `agent`'s turn changed. The turn's record keeps a copy, so
 /// a tell the bot ran is not lost with a restart that cuts the turn off.
 fn note_followers(agent: &str) {
     update_waits(agent, |saved| {
-        let Some(turn) = saved.turn.as_mut() else {
+        // One of the CLI's own runs ahead of a prompt that waits behind it.
+        let Some(turn) = saved.own.as_mut().map(|own| &mut own.turn).or(saved.turn.as_mut()) else {
             return;
         };
         turn.after = serial_board()
@@ -7210,26 +7241,44 @@ fn gave_up_line(locale: &str) -> &'static str {
     }
 }
 
-/// A turn the last daemon left unfinished, ready to start first. None when it
-/// is not to run on: the bot was stopped since, or it was sent on too often.
-fn resumed_turn(id: &str, agent_cfg: &AgentConfig, current: u64) -> Option<PendingDelivery> {
-    let turn = load_waits(id).turn?;
-    let locale = crate::paths::locale();
+/// The turns the last daemon left unfinished, ready to start first, in this
+/// order: one the CLI had opened by itself, then the prompt it was given.
+fn resumed_turns(id: &str, agent_cfg: &AgentConfig, current: u64) -> Vec<PendingDelivery> {
+    let saved = load_waits(id);
+    let own = saved.own.and_then(|own| {
+        resumed_turn(id, agent_cfg, current, own.turn, |saved| saved.own = None)
+    });
+    let turn = saved.turn.and_then(|turn| resumed_turn(id, agent_cfg, current, turn, |saved| saved.turn = None));
+    let turns: Vec<PendingDelivery> = own.into_iter().chain(turn).collect();
+    if !turns.is_empty() {
+        eprintln!("[crew] resume {id}: a turn the restart cut off");
+        crate::transcript::push_system(id, "crew", resumed_line(&crate::paths::locale()), None);
+    }
+    turns
+}
+
+/// `turn` as a delivery. None, and `forget` its record, when it is not to run
+/// on: the bot was stopped since, or it was sent on too often.
+fn resumed_turn(
+    id: &str,
+    agent_cfg: &AgentConfig,
+    current: u64,
+    turn: SavedTurn,
+    forget: impl FnOnce(&mut AgentWaits),
+) -> Option<PendingDelivery> {
     if agent_cfg.uses_pty() || current > turn.epoch || turn.resumes >= MAX_TURN_RESUMES {
-        update_waits(id, |saved| saved.turn = None);
+        update_waits(id, forget);
         // The turn does not run on, but the tells it ran were "ok" to the
         // bot. They go out once the bots are open.
         if let Ok(mut held) = boot_tells().lock() {
             held.extend(turn.after.iter().filter(|job| job.own).map(SavedJob::job));
         }
         if turn.resumes >= MAX_TURN_RESUMES {
-            crate::transcript::push_system(id, "crew", gave_up_line(&locale), None);
+            crate::transcript::push_system(id, "crew", gave_up_line(&crate::paths::locale()), None);
             answers::lost(id, &bot_name(id), &turn.origin, &answers::Lost::GaveUp.why());
         }
         return None;
     }
-    eprintln!("[crew] resume {id}: a turn the restart cut off");
-    crate::transcript::push_system(id, "crew", resumed_line(&locale), None);
     Some(PendingDelivery {
         text: resume_prompt(&turn),
         newline: true,
@@ -7305,9 +7354,9 @@ fn restore_waiting(cfg: &Config) {
         restore_epoch(id, saved.epoch);
         let current = serial_epoch(id);
         // It was under way before anything that waited, so it goes first.
-        let resumed = resumed_turn(id, agent_cfg, current);
+        let resumed = resumed_turns(id, agent_cfg, current);
         // Or the bot had answered and was watching background work.
-        let watch_wake = restart_watch_wake(id, agent_cfg, resumed.is_some());
+        let watch_wake = restart_watch_wake(id, agent_cfg, !resumed.is_empty());
         restore_fyis(id, &saved.fyis);
         // Only the rows that wait: a chat parked at boot has none, and is
         // not read.
@@ -7361,7 +7410,7 @@ fn restore_waiting(cfg: &Config) {
                 });
             }
             front.extend(existing);
-            if let Some(item) = resumed.or(watch_wake) {
+            for item in resumed.into_iter().chain(watch_wake).rev() {
                 front.push_front(item);
             }
             *q = front;
@@ -7845,9 +7894,10 @@ pub async fn run() -> anyhow::Result<()> {
                     };
                     // Cut off, not stopped: the turns belong to the daemon
                     // that has the socket now, which read their records.
+                    going_down::close_chats(&live);
                     for agent in live {
                         if let LiveAgent::Headless(session) = agent {
-                            cut_off(&session);
+                            headless::halt(&session);
                         }
                     }
                     // Then only exit. The socket, pid and version name whoever
@@ -8396,16 +8446,22 @@ fn mark_routine_run(target: &str, key: &str, minute_key: &str) -> anyhow::Result
 /// cut off, not over: its record stays, and so does the CLI session, so the
 /// next daemon sends it on where it stopped.
 fn shutdown_agents() {
+    // Still listed: the answer of a turn that ends now may start another bot.
+    let list: Vec<LiveAgent> = match agents().lock() {
+        Ok(map) => map.values().cloned().collect(),
+        Err(_) => return,
+    };
+    going_down::close_chats(&list);
     crate::transcript::seal_all_now();
+    // What waits is on disk (`AgentWaits`), and nothing starts any more.
     if let Ok(mut map) = inbox().lock() {
         map.clear();
     }
-    let list: Vec<LiveAgent> = match agents().lock() {
-        Ok(mut map) => map.drain().map(|(_, v)| v).collect(),
-        Err(_) => return,
-    };
+    if let Ok(mut map) = agents().lock() {
+        map.clear();
+    }
     stop_all(list, |live| match live {
-        LiveAgent::Headless(session) => cut_off(&session),
+        LiveAgent::Headless(session) => headless::halt(&session),
         pty => pty.kill(),
     });
     // Chats are saved a moment after they change; the last moment is now.
@@ -12700,7 +12756,9 @@ fn known_agent(id: &str) -> bool {
 }
 
 fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
-    if msg.role != Role::Assistant {
+    // Closed because the daemon goes down: half a reply is no answer. The
+    // next daemon sends the turn on, and its end is.
+    if msg.role != Role::Assistant || is_cut_off(agent) {
         return;
     }
     let text = crate::rows::display_text(msg);
@@ -12770,10 +12828,16 @@ fn on_assistant_sealed(agent: &str, msg: &ChatMessage) {
 /// bot that asked, and the tells this turn ran. Lines sent to `id` still wait
 /// for the exit, since the next turn resumes the session the CLI is writing.
 /// `turn_ended` at the exit finds the wake spent and nothing left to release.
-pub(crate) fn turn_answered(id: &str) {
+/// `own`: the number of the turn, when the CLI opened it by itself.
+pub(crate) fn turn_answered(id: &str, own: Option<u64>) {
     // First: a restart in between may lose what goes on, but must not send
     // an answered turn again.
-    note_turn_over(id);
+    match own {
+        Some(no) => own_turn_ended(id, no),
+        None => note_turn_over(id),
+    }
+    #[cfg(test)]
+    owed_tests::end_slowly(id);
     remote_turn_over(id);
     wake_asker(id);
     release(take_followers(id));
@@ -12797,6 +12861,7 @@ pub(crate) fn turn_reopened(id: &str) {
     // Nobody sent this one.
     note_asked_while_waiting(id, false);
     let next = take_origin(id).and_then(|o| continued_origin(&o, id));
+    going_down::note_own_turn(id, None, next.as_ref());
     let peer = next.as_ref().and_then(|o| asked_by(o, id));
     if let Some(origin) = next {
         set_origin(id, origin);
@@ -12834,6 +12899,7 @@ pub(crate) fn own_turn_opened(id: &str, no: u64, asker: Option<TurnOrigin>, pend
     if !pending {
         note_asked_while_waiting(id, false);
     }
+    going_down::note_own_turn(id, Some(no), asker.as_ref());
     let peer = asker.as_ref().and_then(|o| asked_by(o, id));
     let before = take_origin(id);
     if let Some(origin) = asker {
@@ -12853,6 +12919,7 @@ pub(crate) fn own_turn_opened(id: &str, no: u64, asker: Option<TurnOrigin>, pend
 /// Turn `no` of the CLI's own is over. A prompt that waited behind it goes on
 /// with its own asker, after the bot this turn answered is woken.
 pub(crate) fn own_turn_over(id: &str, no: u64) {
+    own_turn_ended(id, no);
     let Some((_, origin, peer)) = take_displaced(id, no) else {
         return;
     };
@@ -13705,7 +13772,7 @@ mod daemon_tests {
                       {"to":"builder","from":"chat","text":"구현해 줘","own":true}]}}"#,
             )
             .unwrap();
-            let item = resumed_turn(&bot, &headless_cfg(&bot), 4).expect("the turn runs on");
+            let item = resumed_turns(&bot, &headless_cfg(&bot), 4).pop().expect("the turn runs on");
             let to: Vec<_> = item.then.iter().map(|job| job.to.as_str()).collect();
             assert_eq!(to, ["builder"], "only the tell the bot ran is kept");
             drop_waits(&bot);
@@ -22271,7 +22338,7 @@ exec sleep 5"#;
     /// `worker`'s turn ends, the way its CLI's answer ends it.
     fn answers(worker: &str) {
         headless_status(worker, AgentStatus::Idle);
-        turn_answered(worker);
+        turn_answered(worker, None);
     }
 
     /// What `from` said to `chat`, as its rows show it.
@@ -27884,7 +27951,7 @@ line '{"type":"result","subtype":"success","is_error":false,"result":""}'"#);
             assert_eq!(lines_waiting(&worker), 2);
             assert_eq!(task_of(&worker).as_deref(), Some("문구 바꾸기"), "the last summary stays");
 
-            turn_answered(&lead);
+            turn_answered(&lead, None);
             eventually(Duration::from_secs(5), "the last tell never came", || {
                 heard(&logs, &worker, "문구도 바꿔 주세요") == 1
             });
@@ -27922,7 +27989,7 @@ line '{"type":"result","subtype":"success","is_error":false,"result":""}'"#);
             for (to, text) in [(&a, "long-work 하나"), (&b, "리뷰해 주세요"), (&a, "그리고 둘")] {
                 tell_agent(&lead, to, text).unwrap();
             }
-            turn_answered(&lead);
+            turn_answered(&lead, None);
             eventually(Duration::from_secs(3), "the other teammate waited", || {
                 heard(&logs, &b, "리뷰해 주세요") == 1
             });
@@ -28126,7 +28193,7 @@ printf '%s\n' '{{"type":"result","subtype":"success","result":"시작할게요"}
             assert_eq!(sent_rows(&lead, &worker), 2);
             assert!(crate::transcript::queued_rows(&worker).is_empty(), "a row still shows as waiting");
 
-            turn_answered(&lead);
+            turn_answered(&lead, None);
             eventually(Duration::from_secs(5), "the later tell never came", || {
                 heard(&logs, &worker, "멈췄으면 알려 주세요") == 1
             });
@@ -29092,7 +29159,7 @@ esac"#,
                 load_waits(&worker).watch.is_some(),
                 "a shutdown kept the record"
             );
-            CUT_OFF.get().unwrap().lock().unwrap().remove(&worker);
+            going_down::come_back(&worker);
             wait_idle(&lead);
 
             let cfg = Config {

@@ -521,6 +521,7 @@ pub(super) fn run_turn(
             serial: claimed.serial,
             end: claimed.end,
             pending: false,
+            own: None,
         };
         let read = read_turn(session, &rx, generation, turn, &ctx);
         if read.unheard && reused && !fresh && !is_stale(session, generation) {
@@ -1268,6 +1269,8 @@ struct TurnCtx {
     /// The CLI opened this turn, and a prompt waits behind it. Its end must not
     /// answer that prompt.
     pending: bool,
+    /// Its number, when the CLI opened it.
+    own: Option<u64>,
 }
 
 /// What a turn starts from. Claude's and codex's are new each turn. An ACP
@@ -1375,7 +1378,7 @@ fn read_turn(
             // bot stays working until it reports. A turn the CLI opened while
             // a prompt is still open only seals its own bubble.
             if state.got_text && !ctx.pending {
-                end_turn_early(session, generation, *turn, grok_subagents_out(ctx.proto, &state));
+                end_turn_early(session, generation, *turn, ctx.own, grok_subagents_out(ctx.proto, &state));
             }
             break;
         }
@@ -2190,6 +2193,7 @@ fn open_own_turn(
             serial,
             end,
             pending: false,
+            own: Some(no),
         },
         no,
         asker,
@@ -2630,6 +2634,10 @@ fn run_unprompted(session: Arc<HeadlessSession>, own: OwnTurn, floor: OwnFloor) 
             }
         }
     }
+    // The daemon goes down: the turn is cut off, not over.
+    let Some(_ending) = crate::daemon::turn_ends(&session.id) else {
+        return;
+    };
     crate::transcript::end_turn_gen(&session.id, Some(turn));
     match prompt_after_own(&session, generation) {
         After::Stale => {
@@ -2643,8 +2651,7 @@ fn run_unprompted(session: Arc<HeadlessSession>, own: OwnTurn, floor: OwnFloor) 
             crate::daemon::emit_agent_frame(&session.id);
             return;
         }
-        After::Mine if pending => crate::daemon::own_turn_over(&session.id, no),
-        After::Mine => {}
+        After::Mine => crate::daemon::own_turn_over(&session.id, no),
     }
     crate::daemon::note_turn_failed(&session.id, failed);
     crate::daemon::remote_turn_over(&session.id);

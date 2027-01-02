@@ -6,10 +6,10 @@ use super::daemon_tests::{assistant_texts, eventually, restart, test_id, wait_id
 use super::*;
 use serde_json::{json, Value};
 
-const SOON: Duration = Duration::from_secs(10);
+pub(super) const SOON: Duration = Duration::from_secs(10);
 
 /// Stops the stand-ins, also when the test fails.
-struct Over;
+pub(super) struct Over;
 
 impl Drop for Over {
     fn drop(&mut self) {
@@ -17,23 +17,33 @@ impl Drop for Over {
     }
 }
 
-/// Bots called `names`, idle.
-fn team<const N: usize>(names: [&str; N]) -> (Over, [String; N]) {
+/// Bots called `names`, idle. A stand-in prints nothing before it has a prompt:
+/// one that is stopped as it starts must not take what the next is to say.
+pub(super) fn team<const N: usize>(names: [&str; N]) -> (Over, [String; N]) {
     crate::login::forget("claude");
     paths::write_notifications_enabled(false);
     crate::transcript::set_seal_hook(on_assistant_sealed);
     let home = paths::home_dir();
     let script = r#"cd '{HOME}' || exit 1
 me=$CREW_AGENT_ID
-( while [ ! -e over ]; do
+says() {
+  while [ ! -e over ]; do
     i=$(cat "next-$me" 2>/dev/null || echo 0)
-    if [ -e "out-$me.$i" ]; then echo $((i+1)) > "next-$me"; cat "out-$me.$i"; else sleep 0.02; fi
-  done ) &
+    if [ -e "out-$me.$i" ]; then
+      echo "$$ says $i" >> "log-$me"
+      echo $((i+1)) > "next-$me.new"; mv "next-$me.new" "next-$me"; cat "out-$me.$i"
+    else sleep 0.02; fi
+  done
+}
+speaks=
+echo "$$ starts" >> "log-$me"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "in-$me"
+  echo "$$ reads a line" >> "log-$me"
+  [ -n "$speaks" ] || { says & speaks=$!; }
   case "$line" in *'"subtype":"interrupt"'*) printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}' ;; esac
 done
-kill $!
+[ -z "$speaks" ] || kill $speaks
 "#
     .replace("{HOME}", &home.display().to_string());
     let bin = write_fake_cli(&home, "claude", &script).display().to_string();
@@ -45,7 +55,7 @@ kill $!
     (Over, ids)
 }
 
-fn part(bots: &[&String]) {
+pub(super) fn part(bots: &[&String]) {
     for id in bots {
         if known_agent(id) {
             let _ = halt_turn(id, true);
@@ -59,7 +69,7 @@ fn part(bots: &[&String]) {
     }
 }
 
-fn prompts_of(id: &str) -> Vec<String> {
+pub(super) fn prompts_of(id: &str) -> Vec<String> {
     fs::read_to_string(paths::home_dir().join(format!("in-{id}")))
         .unwrap_or_default()
         .lines()
@@ -68,17 +78,17 @@ fn prompts_of(id: &str) -> Vec<String> {
         .collect()
 }
 
-fn heard(id: &str, what: &str) -> usize {
+pub(super) fn heard(id: &str, what: &str) -> usize {
     prompts_of(id).iter().filter(|p| p.contains(what)).count()
 }
 
 /// Waits until `id` has been given a prompt with `what`, and returns it.
-fn gets(id: &str, what: &str) -> String {
+pub(super) fn gets(id: &str, what: &str) -> String {
     eventually(SOON, &format!("{id} got no prompt with {what:?}"), || heard(id, what) > 0);
     prompts_of(id).into_iter().rfind(|p| p.contains(what)).unwrap()
 }
 
-fn print(id: &str, lines: &[Value]) {
+pub(super) fn print(id: &str, lines: &[Value]) {
     let home = paths::home_dir();
     let n = (0..).find(|n| !home.join(format!("out-{id}.{n}")).exists()).unwrap();
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
@@ -86,7 +96,7 @@ fn print(id: &str, lines: &[Value]) {
     fs::rename(home.join("out.tmp"), home.join(format!("out-{id}.{n}"))).unwrap();
 }
 
-fn reply(text: &str) -> [Value; 3] {
+pub(super) fn reply(text: &str) -> [Value; 3] {
     [
         json!({"type":"system","subtype":"init","session_id":"t1"}),
         json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}}),
@@ -95,7 +105,7 @@ fn reply(text: &str) -> [Value; 3] {
 }
 
 /// `id` starts on the prompt it got, and says nothing yet.
-fn starts(id: &str) {
+pub(super) fn starts(id: &str) {
     print(id, &reply("")[..1]);
     let session = headless_of(id).unwrap();
     eventually(SOON, &format!("{id} did not start"), || {
@@ -104,26 +114,63 @@ fn starts(id: &str) {
 }
 
 /// `id` answers the prompt it got, and its turn is over.
-fn answers(id: &str, text: &str) {
+pub(super) fn answers(id: &str, text: &str) {
     print(id, &reply(text));
-    eventually(SOON, &format!("{id} never said {text:?}"), || assistant_texts(id).iter().any(|t| t == text));
+    let until = Instant::now() + super::daemon_tests::patience(SOON);
+    while !assistant_texts(id).iter().any(|t| t == text) {
+        assert!(Instant::now() < until, "{id} never said {text:?}\n{}", state_of(id));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Where `id` and its stand-in are, for a failure on a machine out of reach.
+fn state_of(id: &str) -> String {
+    let home = paths::home_dir();
+    let names = |start: &str| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&home)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with(&format!("{start}-{id}")))
+            .collect();
+        names.sort();
+        names
+    };
+    let session = headless_of(id).unwrap();
+    let turn = session.inner.lock().map(|i| {
+        let flight = i.in_flight.as_ref().map(|f| (f.got_output, f.worked, f.resumed));
+        format!("{:?}, turn running {}, generation {}, in flight (output, worked, resumed) {flight:?}", i.status, i.turn_running(), i.generation)
+    });
+    format!(
+        "  stand-in {:?}\n  bot: {turn:?}, open turns {}, origin {:?}\n  cut off {}, file {}\n  to say {:?}, next {:?}\n  prompts {:#?}\n  chat {:#?}",
+        fs::read_to_string(home.join(format!("log-{id}"))).unwrap_or_default(),
+        headless::open_turns(&session),
+        get_origin(id),
+        is_cut_off(id),
+        serde_json::to_string(&load_waits(id)).unwrap_or_default(),
+        names("out"),
+        fs::read_to_string(home.join(format!("next-{id}"))).ok(),
+        prompts_of(id).iter().map(|p| p.chars().rev().take(120).collect::<String>().chars().rev().collect::<String>()).collect::<Vec<_>>(),
+        crate::transcript::messages(id).iter().map(|m| format!("{:?} {:?} {} {:?}", m.role, m.kind, m.from, m.text)).collect::<Vec<_>>(),
+    )
 }
 
 /// `id` runs `crew tell` to each of `asks` in the turn it is on, then says
 /// `text`.
-fn asks(id: &str, asks: &[(&String, &str)], text: &str) {
+pub(super) fn asks(id: &str, asks: &[(&String, &str)], text: &str) {
     for (to, what) in asks {
         tell_agent(id, to, what).unwrap();
     }
     answers(id, text);
 }
 
-fn waits(asker: &str, bot: &str) -> bool {
+pub(super) fn waits(asker: &str, bot: &str) -> bool {
     waiting_map().get(asker).is_some_and(|on| on.iter().any(|b| b == bot))
 }
 
 /// The bots come to rest, and stay so.
-fn nothing_runs(bots: &[&String]) {
+pub(super) fn nothing_runs(bots: &[&String]) {
     // A reply shows in the chat before its turn is over, long before on a
     // slow machine.
     eventually(SOON, "the bots did not come to rest", || {
