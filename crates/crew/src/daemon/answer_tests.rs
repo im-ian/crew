@@ -30,13 +30,16 @@ says() {
   while [ ! -e over ]; do
     i=$(cat "next-$me" 2>/dev/null || echo 0)
     if [ -e "out-$me.$i" ]; then
+      echo "$$ says $i" >> "log-$me"
       echo $((i+1)) > "next-$me.new"; mv "next-$me.new" "next-$me"; cat "out-$me.$i"
     else sleep 0.02; fi
   done
 }
 speaks=
+echo "$$ starts" >> "log-$me"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "in-$me"
+  echo "$$ reads a line" >> "log-$me"
   [ -n "$speaks" ] || { says & speaks=$!; }
   case "$line" in *'"subtype":"interrupt"'*) printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}' ;; esac
 done
@@ -113,7 +116,44 @@ pub(super) fn starts(id: &str) {
 /// `id` answers the prompt it got, and its turn is over.
 pub(super) fn answers(id: &str, text: &str) {
     print(id, &reply(text));
-    eventually(SOON, &format!("{id} never said {text:?}"), || assistant_texts(id).iter().any(|t| t == text));
+    let until = Instant::now() + super::daemon_tests::patience(SOON);
+    while !assistant_texts(id).iter().any(|t| t == text) {
+        assert!(Instant::now() < until, "{id} never said {text:?}\n{}", state_of(id));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Where `id` and its stand-in are, for a failure on a machine out of reach.
+fn state_of(id: &str) -> String {
+    let home = paths::home_dir();
+    let names = |start: &str| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&home)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with(&format!("{start}-{id}")))
+            .collect();
+        names.sort();
+        names
+    };
+    let session = headless_of(id).unwrap();
+    let turn = session.inner.lock().map(|i| {
+        let flight = i.in_flight.as_ref().map(|f| (f.got_output, f.worked, f.resumed));
+        format!("{:?}, turn running {}, generation {}, in flight (output, worked, resumed) {flight:?}", i.status, i.turn_running(), i.generation)
+    });
+    format!(
+        "  stand-in {:?}\n  bot: {turn:?}, open turns {}, origin {:?}\n  cut off {}, file {}\n  to say {:?}, next {:?}\n  prompts {:#?}\n  chat {:#?}",
+        fs::read_to_string(home.join(format!("log-{id}"))).unwrap_or_default(),
+        headless::open_turns(&session),
+        get_origin(id),
+        is_cut_off(id),
+        serde_json::to_string(&load_waits(id)).unwrap_or_default(),
+        names("out"),
+        fs::read_to_string(home.join(format!("next-{id}"))).ok(),
+        prompts_of(id).iter().map(|p| p.chars().rev().take(120).collect::<String>().chars().rev().collect::<String>()).collect::<Vec<_>>(),
+        crate::transcript::messages(id).iter().map(|m| format!("{:?} {:?} {} {:?}", m.role, m.kind, m.from, m.text)).collect::<Vec<_>>(),
+    )
 }
 
 /// `id` runs `crew tell` to each of `asks` in the turn it is on, then says
