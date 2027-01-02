@@ -59,6 +59,13 @@ fn begins_by_itself(id: &str, half: &str) {
     writes(id, half);
 }
 
+/// `id`'s stand-in has printed all it was given. Asked while none runs.
+fn all_printed(id: &str) -> bool {
+    let home = paths::home_dir();
+    let next = fs::read_to_string(home.join(format!("next-{id}"))).unwrap_or_default();
+    !home.join(format!("out-{id}.{}", next.trim().parse::<usize>().unwrap_or(0))).exists()
+}
+
 /// `id` has written `half` in the turn it is on.
 fn writes(id: &str, half: &str) {
     eventually(SOON, &format!("{id} did not write {half:?}"), || {
@@ -219,15 +226,12 @@ fn a_turn_is_over_or_cut_off_never_both() {
             std::thread::sleep(Duration::from_millis(round * 6));
             go_down(&[&a, &b]);
             let cut = load_waits(&b).turn.is_some();
+            // A stand-in that had not printed the first answer yet does so now.
+            let printed = all_printed(&b);
             come_up(&[&a, &b]);
             if cut {
                 eventually(SOON, "it was not sent on", || prompts_of(&b).iter().filter(|p| p.contains(&ask)).count() == 2);
-                // The stand-in prints the first answer now if it had not yet.
-                let deadline = Instant::now() + Duration::from_secs(1);
-                while heard(&a, &first) == 0 && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                if heard(&a, &first) == 0 {
+                if printed {
                     print(&b, &reply(&second));
                 }
             }

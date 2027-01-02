@@ -17,7 +17,8 @@ impl Drop for Over {
     }
 }
 
-/// Bots called `names`, idle.
+/// Bots called `names`, idle. A stand-in prints nothing before it has a prompt:
+/// one that is stopped as it starts must not take what the next is to say.
 pub(super) fn team<const N: usize>(names: [&str; N]) -> (Over, [String; N]) {
     crate::login::forget("claude");
     paths::write_notifications_enabled(false);
@@ -25,15 +26,21 @@ pub(super) fn team<const N: usize>(names: [&str; N]) -> (Over, [String; N]) {
     let home = paths::home_dir();
     let script = r#"cd '{HOME}' || exit 1
 me=$CREW_AGENT_ID
-( while [ ! -e over ]; do
+says() {
+  while [ ! -e over ]; do
     i=$(cat "next-$me" 2>/dev/null || echo 0)
-    if [ -e "out-$me.$i" ]; then echo $((i+1)) > "next-$me"; cat "out-$me.$i"; else sleep 0.02; fi
-  done ) &
+    if [ -e "out-$me.$i" ]; then
+      echo $((i+1)) > "next-$me.new"; mv "next-$me.new" "next-$me"; cat "out-$me.$i"
+    else sleep 0.02; fi
+  done
+}
+speaks=
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "in-$me"
+  [ -n "$speaks" ] || { says & speaks=$!; }
   case "$line" in *'"subtype":"interrupt"'*) printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true}' ;; esac
 done
-kill $!
+[ -z "$speaks" ] || kill $speaks
 "#
     .replace("{HOME}", &home.display().to_string());
     let bin = write_fake_cli(&home, "claude", &script).display().to_string();
