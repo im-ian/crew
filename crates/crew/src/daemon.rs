@@ -27374,11 +27374,11 @@ printf '%s\n' '{{"type":"system","subtype":"init","session_id":"s1"}}' '{{"type"
             assert_eq!(sent_rows(&lead, &worker), 1);
 
             send_agent(&lead, "long-work 다시").unwrap();
-            eventually(
-                Duration::from_secs(3),
-                "the second turn never started",
-                || agent_busy(&lead).unwrap_or(false),
-            );
+            // Until the CLI has it. Stopped sooner, the stand-in gets only the
+            // stop, takes that for a prompt, and answers it in a new turn.
+            eventually(Duration::from_secs(3), "the second turn never started", || {
+                heard(&logs, &lead, "long-work 다시") == 1
+            });
             halt_turn(&lead, true).unwrap();
             let after = tell_agent(&lead, &late, "멈춘 뒤의 말");
             assert!(after.is_err(), "a tell after a stop said ok");

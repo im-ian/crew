@@ -122,7 +122,15 @@ fn waits(asker: &str, bot: &str) -> bool {
     waiting_map().get(asker).is_some_and(|on| on.iter().any(|b| b == bot))
 }
 
+/// The bots come to rest, and stay so.
 fn nothing_runs(bots: &[&String]) {
+    // A reply shows in the chat before its turn is over, long before on a
+    // slow machine.
+    eventually(SOON, "the bots did not come to rest", || {
+        bots.iter().all(|id| {
+            !agent_busy(id).unwrap() && inbox_is_empty(id) && waiting_map().get(*id).is_none()
+        })
+    });
     std::thread::sleep(Duration::from_millis(700));
     for id in bots {
         assert!(!agent_busy(id).unwrap(), "{id} still works");
